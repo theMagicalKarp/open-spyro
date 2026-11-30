@@ -1,0 +1,1652 @@
+libcd: track the read head, implement CdlGetlocP and the CdRead callback
+
+libcd had no single notion of where the drive's head is. CdlGetlocL
+reported the XA stream's last sector while XA played and the Setloc target
+otherwise, CdlGetlocP was not implemented, CdLastCom always returned 0, and
+CdRead never raised the read callback. Games that drive the drive by polling
+it (Spyro the Dragon loops its music by polling CdlGetlocP for the track's
+end sector, and waits on its CdRead callback) need all four.
+
+Read head
+- One head, the most recently read sector, moved by CdRead, data ReadN/ReadS,
+  XA streaming and CD-DA playback. Pause leaves it in place; Stop returns it
+  to the first track. CdlGetlocL reports it with that sector's header (mode
+  byte and subheader, filtered-out XA sectors included); CdlGetlocP reports
+  it as subchannel Q (track, index, track-relative and absolute MSF). Both
+  results also reach the next CdSync, which is how CdControlF callers read
+  them.
+- Setloc only sets the seek target: the next ReadN/ReadS/Play seeks there,
+  and without a new Setloc they carry on from the head (a Read after Pause
+  re-reads the last sector, as DuckStation does).
+
+XA streaming
+- The drive reads at 75 sectors/s (150 with CdlModeSpeed) whether or not the
+  filter passes a sector. Each decoded block now consumes the sectors that
+  pass under the head while it plays, and silence goes one sector at a time,
+  replacing the "give up after 64 rejected sectors" rule. The head keeps
+  moving through silence to the end of the track (where the stream stops),
+  and a later matching sector, or one picked by a new CdlSetfilter, plays
+  once the head reaches it. In 12 of Spyro's 48 music tracks the old rule
+  froze the head short of the track's end, so the music went silent instead
+  of looping.
+- 18900 Hz sectors are decoded as 37800 Hz, so their window counts double to
+  keep the head in step.
+
+CdRead / CdLastCom
+- CdLastCom reports the last command issued.
+- CdReadCallback installs the read callback; CdInit drops it, as libcd's
+  does. CdRead is synchronous, so it pauses the drive and raises the callback
+  before returning; a read chained from the callback completes after the
+  running callback returns instead of recursing. A retry chained from the
+  error callback that fails again is left unanswered, as by a drive that
+  stops responding, rather than looping on an unreadable sector.
+- CdRead reads through the track containing each sector (multi-file images),
+  ends CD-DA/XA playback like any ReadN, and makes a later Play reopen its
+  own track.
+
+open-spyro carries this as a temporary patch only. The goal is to land it
+upstream (psyz#248) so other projects built on PsyZ get the same fixes;
+once it does, open-spyro bumps its submodule and drops the patch.
+
+diff --git a/psyz/src/psyz/libcd.c b/psyz/src/psyz/libcd.c
+index c783fb2..c2510fc 100644
+--- a/psyz/src/psyz/libcd.c
++++ b/psyz/src/psyz/libcd.c
+@@ -77,7 +77,6 @@ char* CD_intstr[] = {
+ 
+ CdlCB CD_cbsync = NULL;
+ CdlCB CD_cbready = NULL;
+-int CD_cbread = 0;
+ int CD_debug = 0;
+ int CD_status = 0;
+ int CD_status1 = 0;
+@@ -411,6 +410,12 @@ static size_t cd_buf_pos = 0;   // current read position (in frames)
+ static size_t cd_buf_count = 0; // number of valid frames in buffer
+ static int is_playing = 0; // pause or unpause seeking through the CD stream
+ static int is_muted = 0;   // return empty samples while CD keeps streaming
++// CDDA position, under Psyz_AudioLock: the sector playback started at and
++// the frames played since, which move the read head for CdlGetlocP.
++#define CDDA_FRAMES_PER_SECTOR (SECTOR_SIZE / (N_CHANNELS * SAMPLE_SIZE))
++static int cdda_start_sector = 0;
++static size_t cdda_frames = 0;
++static void head_move_to(int sector);
+ 
+ static void cd_data_end(void) {
+     if (CD_cbready) {
+@@ -455,7 +460,10 @@ static size_t cdda_pull_samples(short* buf, size_t max_frames) {
+         }
+         cd_buf_pos += n;
+         written += n;
++        cdda_frames += n;
+     }
++    head_move_to(
++        cdda_start_sector + (int)(cdda_frames / CDDA_FRAMES_PER_SECTOR));
+ end:
+     Psyz_AudioUnlock();
+     if (hit_eof) {
+@@ -466,11 +474,14 @@ end:
+ 
+ #define XA_DECODED_MAX_FRAMES 4032            // 18 blocks * 4 sub * 28 samples
+ #define XA_STEP_Q16 ((37800u << 16) / 44100u) // 56173
+-// Real hardware keeps reading sectors and discards the ones rejected by the
+-// filter, so once the selected file/channel ends playback goes silent. Give up
+-// after this many consecutive rejected sectors instead of scanning the disc
+-// for the next matching one, which is unrelated audio.
+-#define XA_MAX_SECTOR_GAP 64
++// Real hardware reads sectors at a fixed 75 (or 150 with CdlModeSpeed)
++// sectors/s and discards the ones rejected by the filter, so once the selected
++// file/channel ends playback goes silent while the head keeps moving. Games
++// poll it with CdlGetlocL/P and restart (loop) the stream once it passes the
++// track's end sector; a later matching sector, or one selected by a new
++// CdlSetfilter, plays as soon as the head reaches it.
++// Frames played at 37800 Hz while a single-speed drive reads one sector.
++#define XA_FRAMES_PER_SECTOR_1X (37800 / 75)
+ 
+ static struct {
+     short decoded[XA_DECODED_MAX_FRAMES * 2];
+@@ -479,24 +490,63 @@ static struct {
+     unsigned char filter_channel;
+     int decoded_count;
+     int decoded_pos;
++    int decoded_18900; // decoded block came from 18900 Hz sectors
+     int hist_l_old, hist_l_older;
+     int hist_r_old, hist_r_older;
+     // Hermite ring: index [0]=oldest .. [3]=newest per channel
+     short rh_l[4], rh_r[4];
+     unsigned int phase; // 16.16 fractional position into the input stream
+-    int cur_abs_sector; // absolute last sector used, for CdlGetlocL
+-    int stream_ended;   // filtered file/channel ran out, emit silence
++    int next_sector;    // absolute sector the stream reads next
+ } xa;
+ 
++// The read head: the most recently read sector, which CdlGetlocL/P report and
++// a Read without a new Setloc resumes from. Pause leaves it in place. Shared
++// with the audio thread, so only touched under Psyz_AudioLock.
++static struct {
++    int sector;          // absolute sector
++    u_char subheader[5]; // mode byte, then file, channel, submode, coding info
++} head;
++
++// Setloc only sets the seek target; the next ReadN/ReadS seeks to it.
++static int setloc_pending = 0;
++
++// Must be called under Psyz_AudioLock.
++static void head_read_sector(int sector, const u_char* raw) {
++    head.sector = sector;
++    memcpy(head.subheader, raw + 0x0F, sizeof(head.subheader));
++}
++
++// Must be called under Psyz_AudioLock.
++static void head_move_to(int sector) {
++    head.sector = sector;
++    memset(head.subheader, 0, sizeof(head.subheader));
++}
++
++// Sector the next ReadN/ReadS/Play starts at: the pending Setloc target, or
++// the most recently read sector, which is then read once more. The drive
++// holds on the last sector it delivered, so a Read after Pause re-reads it
++// (DuckStation does the same). The caller clears setloc_pending once it has
++// actually moved there, so a failed seek is retried by the next command.
++static int read_start_sector(void) {
++    int sector;
++    if (setloc_pending) {
++        return CdPosToInt(&CD_pos);
++    }
++    Psyz_AudioLock();
++    sector = head.sector;
++    Psyz_AudioUnlock();
++    return sector;
++}
++
+ static void xa_reset_stream(void) {
+     xa.decoded_count = 0;
+     xa.decoded_pos = 0;
++    xa.decoded_18900 = 0;
+     xa.hist_l_old = xa.hist_l_older = 0;
+     xa.hist_r_old = xa.hist_r_older = 0;
+     memset(xa.rh_l, 0, sizeof(xa.rh_l));
+     memset(xa.rh_r, 0, sizeof(xa.rh_r));
+     xa.phase = 0;
+-    xa.stream_ended = 0;
+ }
+ 
+ static int xa_sector_matches(unsigned char file, unsigned char channel) {
+@@ -572,23 +622,34 @@ static int xa_decode_user_mono_4bit(const unsigned char* user) {
+ 
+ static int xa_read_and_decode_sector(void) {
+     unsigned char sector[SECTOR_SIZE];
+-    int gap = 0;
+-    while (!xa.stream_ended) {
++    // The head reads as many sectors as pass while the previous block plays.
++    // A correctly interleaved stream has exactly one matching sector in that
++    // window; with none, the drive keeps reading under silence, one sector's
++    // worth at a time so a later matching sector plays as soon as the head
++    // reaches it rather than at the end of a longer silent block.
++    const int frames_per_sector =
++        XA_FRAMES_PER_SECTOR_1X / (CD_mode & CdlModeSpeed ? 2 : 1);
++    // 18900 Hz sectors are decoded as 37800 Hz but sit twice as far apart
++    // on the disc, so their window spans twice as many sectors. This keeps
++    // the head in step with audio that plays at twice its real speed; drop
++    // the doubling once 18900 Hz sectors are decoded at their own rate.
++    const int played = xa.decoded_count ? xa.decoded_count : frames_per_sector;
++    int budget = played * (xa.decoded_18900 ? 2 : 1) / frames_per_sector;
++    if (budget < 1) {
++        budget = 1;
++    }
++    for (int i = 0; i < budget; i++) {
+         const size_t n = fread(sector, 1, SECTOR_SIZE, track_file);
+         if (n != SECTOR_SIZE) {
+             return 0; // EOF or short read
+         }
+-        xa.cur_abs_sector++;
++        head_read_sector(xa.next_sector++, sector);
+         const unsigned char file = sector[0x10];
+         const unsigned char channel = sector[0x11];
+         const unsigned char submode = sector[0x12];
+         const unsigned char ci = sector[0x13];
+         if ((submode & 0x44) != 0x44 || !xa_sector_matches(file, channel)) {
+-            // data sector or filtered out, skip from XA stream
+-            if (++gap >= XA_MAX_SECTOR_GAP) {
+-                xa.stream_ended = 1;
+-            }
+-            continue;
++            continue; // data sector or filtered out, skip from XA stream
+         }
+         const unsigned char* user = &sector[0x18];
+         int stereo = (ci & 0x03) == 1;
+@@ -603,11 +664,13 @@ static int xa_read_and_decode_sector(void) {
+         } else {
+             xa.decoded_count = xa_decode_user_mono_4bit(user);
+         }
++        xa.decoded_18900 = rate18900;
+         xa.decoded_pos = 0;
+         return 1;
+     }
+-    memset(xa.decoded, 0, sizeof(xa.decoded));
+-    xa.decoded_count = XA_DECODED_MAX_FRAMES / 2;
++    memset(xa.decoded, 0, frames_per_sector * 2 * sizeof(xa.decoded[0]));
++    xa.decoded_count = frames_per_sector;
++    xa.decoded_18900 = 0;
+     xa.decoded_pos = 0;
+     return 1;
+ }
+@@ -692,6 +755,7 @@ static size_t xa_pull_samples(short* buf, size_t max_frames) {
+     }
+ end:
+     if (hit_eof) {
++        // The head stays on the last sector it read.
+         is_playing = 0;
+         xa.active = 0;
+     }
+@@ -727,8 +791,6 @@ size_t Psyz_CdPullSamples(short* out, size_t num_frames) {
+     return read_frames;
+ }
+ 
+-// Open the track containing the absolute sector encoded in CD_pos. Closes
+-// any previously-open track_file. Returns 0 on success, -1 on failure.
+ static TrackEntry* find_track_for_sector(int sector) {
+     for (int i = 0; i < g_track_count; i++) {
+         if (!g_tracks[i].is_valid) {
+@@ -745,19 +807,20 @@ static TrackEntry* find_track_for_sector(int sector) {
+     return NULL;
+ }
+ 
+-static int open_track_at_cd_pos(void) {
+-    int sector = CdPosToInt(&CD_pos);
++// Open the track containing the absolute sector `sector`, positioned on it.
++// Closes any previously-open track_file. Returns 0 on success, -1 on failure.
++// Must be called under Psyz_AudioLock, so callers can reset the playback
++// state in the same critical section the audio thread sees the new file in.
++static int open_track_at_sector_locked(int sector) {
+     TrackEntry* track = find_track_for_sector(sector);
+     if (!track) {
+         WARNF("no track found for sector %d", sector);
+         return -1;
+     }
+-    Psyz_AudioLock();
+     close_track_file();
+     FILE* file = fopen(track->file_path, "rb");
+     if (!file) {
+         ERRORF("failed to open audio file: %s", track->file_path);
+-        Psyz_AudioUnlock();
+         return -1;
+     }
+     int sector_offset = sector - track->abs_sector;
+@@ -766,14 +829,12 @@ static int open_track_at_cd_pos(void) {
+     if (fseek(file, byte_offset, SEEK_SET) != 0) {
+         ERRORF("failed to seek to sector %d in %s", sector, track->file_path);
+         fclose(file);
+-        Psyz_AudioUnlock();
+         return -1;
+     }
+     DEBUGF("opened track %s at sector %d (offset %d)", track->file_path, sector,
+            sector_offset);
+     track_file = file;
+     track_file_track = track;
+-    Psyz_AudioUnlock();
+     return 0;
+ }
+ 
+@@ -811,43 +872,67 @@ static void psyz_play() {
+         WARNF("CdlModeDA not active, audio will not be played");
+         return;
+     }
+-    if (is_playing) {
++    // Play seeks to a pending Setloc target; without one it carries on from
++    // where the head is.
++    if (!setloc_pending && is_playing) {
+         DEBUGF("audio already playing");
+         return;
+     }
+     data_read_active = 0;
+     data_sector_valid = 0;
+-    if (!need_cdda_rewind) {
++    if (!setloc_pending && !need_cdda_rewind) {
+         Psyz_AudioLock();
+         is_playing = 1;
+         Psyz_AudioUnlock();
+         return;
+     }
+-    if (open_track_at_cd_pos() != 0) {
++    int start = read_start_sector();
++    Psyz_AudioLock();
++    if (open_track_at_sector_locked(start) != 0) {
++        Psyz_AudioUnlock();
+         return;
+     }
+-    Psyz_AudioLock();
++    setloc_pending = 0;
+     cd_buf_pos = 0;
+     cd_buf_count = 0;
++    cdda_start_sector = start;
++    cdda_frames = 0;
++    head_move_to(start);
+     need_cdda_rewind = 0;
++    xa.active = 0;
+     is_playing = 1;
+     Psyz_AudioUnlock();
+ }
+ 
+-// Begin XA streaming at CD_pos (CdlReadN / CdlReadS).
++// Begin XA streaming (CdlReadN / CdlReadS) at the pending Setloc target, or
++// resume at the head. Without a new Setloc, a stream in progress just goes on.
+ static void psyz_xa_read(void) {
+     if (!(CD_mode & CdlModeRT)) {
+         LOG_ONCE("CdlReadN/ReadS without CdlModeRT not implemented");
+         return;
+     }
++    if (!setloc_pending) {
++        Psyz_AudioLock();
++        int reading = xa.active && is_playing;
++        Psyz_AudioUnlock();
++        if (reading) {
++            return;
++        }
++    }
+     data_read_active = 0;
+     data_sector_valid = 0;
+-    if (open_track_at_cd_pos()) {
++    int start = read_start_sector();
++    Psyz_AudioLock();
++    if (open_track_at_sector_locked(start) != 0) {
++        Psyz_AudioUnlock();
+         return;
+     }
+-    Psyz_AudioLock();
++    setloc_pending = 0;
++    // track_file now holds the XA track, so a later Play must reopen its own
++    // track rather than resume this one.
++    need_cdda_rewind = 1;
+     xa_reset_stream();
+-    xa.cur_abs_sector = CdPosToInt(&CD_pos) - 1;
++    xa.next_sector = start;
+     xa.active = 1;
+     is_playing = 1;
+     Psyz_AudioUnlock();
+@@ -863,6 +948,8 @@ static void psyz_stop() {
+     close_track_file();
+     cd_buf_pos = 0;
+     cd_buf_count = 0;
++    // Stop moves the head back to the start of the first track.
++    head_move_to(g_track_count ? g_tracks[0].abs_sector : 0);
+     Psyz_AudioUnlock();
+ }
+ 
+@@ -893,6 +980,10 @@ int CD_init(void) {
+     u_char nop_result[8];
+     CD_com = 0;
+     CD_mode = 0;
++    setloc_pending = 0;
++    Psyz_AudioLock();
++    head_move_to(0);
++    Psyz_AudioUnlock();
+     CD_cbready = 0;
+     CD_cbsync = 0;
+     CD_status1 = 0;
+@@ -983,6 +1074,9 @@ int CD_ready(int mode, u_char* result) {
+         } else if (read_raw_sector(data_sector_number, data_sector) < 0) {
+             return CdlDiskError;
+         }
++        Psyz_AudioLock();
++        head_read_sector(data_sector_number, data_sector);
++        Psyz_AudioUnlock();
+         data_sector_valid = 1;
+         data_getsector_count = 0;
+     }
+@@ -1005,6 +1099,8 @@ static int CD_command(u_char com, u_char* param, u_char* result, s32 arg3) {
+     int abs_sector;
+ 
+     CD_sync(0, 0);
++    // CdLastCom reports the last command issued, whether or not it succeeded.
++    CD_com = com;
+     switch (com) {
+     case CdlNop:
+         if (shell_is_open) {
+@@ -1031,6 +1127,7 @@ static int CD_command(u_char com, u_char* param, u_char* result, s32 arg3) {
+             return -2;
+         }
+         CD_pos = *(CdlLOC*)param;
++        setloc_pending = 1;
+         break;
+     case CdlPlay:
+         psyz_play();
+@@ -1039,13 +1136,14 @@ static int CD_command(u_char com, u_char* param, u_char* result, s32 arg3) {
+     case CdlReadS:
+         if (CD_mode & CdlModeRT) {
+             psyz_xa_read();
+-        } else {
++        } else if (setloc_pending || !data_read_active) {
+             Psyz_AudioLock();
+             is_playing = 0;
+             xa.active = 0;
+             need_cdda_rewind = 1;
+             Psyz_AudioUnlock();
+-            data_sector_number = CdPosToInt(&CD_pos);
++            data_sector_number = read_start_sector();
++            setloc_pending = 0;
+             data_sector_valid = 0;
+             data_getsector_count = 0;
+             data_read_active = 1;
+@@ -1095,9 +1193,6 @@ static int CD_command(u_char com, u_char* param, u_char* result, s32 arg3) {
+         if (*param & CdlModeSize1) {
+             LOG_ONCE("%s does not support CdlModeSize1", CD_comstr[com]);
+         }
+-        if (*param & CdlModeSpeed) {
+-            LOG_ONCE("%s does not support CdlModeSpeed", CD_comstr[com]);
+-        }
+         if (*param & CdlModeStream2) {
+             LOG_ONCE("%s does not support CdlModeStream2", CD_comstr[com]);
+         }
+@@ -1109,32 +1204,55 @@ static int CD_command(u_char com, u_char* param, u_char* result, s32 arg3) {
+         Psyz_AudioUnlock();
+         break;
+     case CdlGetlocL: {
+-        if (!result) {
+-            ERRORF("%s got NULL result", CD_comstr[com]);
+-            return -2;
+-        }
+-        // always return XA sector if XA playback is active
+-        int cur = xa.active ? xa.cur_abs_sector : CdPosToInt(&CD_pos);
+-        if (cur < 0) {
+-            cur = 0;
++        // The header of the last sector read: absolute MSF, mode, then the
++        // subheader (file, channel, submode, coding info), whether or not the
++        // XA filter let the sector through. The MSF comes from the tracked
++        // position rather than the sector, which a valid image agrees with.
++        // Like every response it is also what the next CdSync hands back,
++        // which is how CdControlF callers, which pass no result buffer, read
++        // it.
++        u_char loc_result[8];
++        CdlLOC loc;
++        Psyz_AudioLock();
++        CdIntToPos(head.sector < 0 ? 0 : head.sector, &loc);
++        memcpy(&loc_result[3], head.subheader, sizeof(head.subheader));
++        Psyz_AudioUnlock();
++        loc_result[0] = loc.minute;
++        loc_result[1] = loc.second;
++        loc_result[2] = loc.sector;
++        if (result) {
++            memcpy(result, loc_result, sizeof(loc_result));
+         }
++        cache_last_result(loc_result, sizeof(loc_result), CdlComplete);
++        break;
++    }
++    case CdlGetlocP: {
++        // Subchannel Q: track, index, MSF within the track, absolute MSF.
++        // TODO: the CUE parser drops INDEX 00, so pregaps report index 01
++        // and count up from the track start instead of down to it.
++        // Handed back by the next CdSync too, as for CdlGetlocL.
++        u_char loc_result[8];
++        Psyz_AudioLock();
++        int cur = head.sector < 0 ? 0 : head.sector;
++        Psyz_AudioUnlock();
++        const TrackEntry* track = find_track_for_sector(cur);
++        int rel = track ? cur - track->abs_sector : cur;
+         CdlLOC loc;
+         CdIntToPos(cur, &loc);
+-        result[0] = loc.minute;
+-        result[1] = loc.second;
+-        result[2] = loc.sector;
+-        result[3] = 0x01;
+-        result[4] = xa.filter_file;
+-        result[5] = xa.filter_channel;
+-        result[6] = 0x00;
+-        result[7] = 0x00;
+-        u_char status_result[8] = {(u_char)CD_status, 0, 0, 0, 0, 0, 0, 0};
+-        cache_last_result(status_result, sizeof(status_result), CdlComplete);
++        loc_result[0] = track ? itob(track->track_num) : 0x01;
++        loc_result[1] = 0x01;
++        loc_result[2] = itob(rel / 75 / 60);
++        loc_result[3] = itob(rel / 75 % 60);
++        loc_result[4] = itob(rel % 75);
++        loc_result[5] = loc.minute;
++        loc_result[6] = loc.second;
++        loc_result[7] = loc.sector;
++        if (result) {
++            memcpy(result, loc_result, sizeof(loc_result));
++        }
++        cache_last_result(loc_result, sizeof(loc_result), CdlComplete);
+         break;
+     }
+-    case CdlGetlocP:
+-        LOG_ONCE("com %s not implemented", CD_comstr[com]);
+-        break;
+     case CdlGetTN:
+         if (!result) {
+             ERRORF("%s got NULL result", CD_comstr[com]);
+@@ -1199,8 +1317,15 @@ static int CD_command(u_char com, u_char* param, u_char* result, s32 arg3) {
+     return 0;
+ }
+ 
++static CdlCB cdread_callback = NULL;
++static int cdread_in_callback = 0; // the read callback is running
++static int cdread_pending = 0;     // a finished CdRead awaits its callback
++static u_char cdread_pending_intr;
++
+ int CdInit(void) {
+     CdReset(1);
++    // libcd's CdInit installs its own read callback, dropping the caller's.
++    cdread_callback = NULL;
+     return CD_init() == 0 ? 1 : 0;
+ }
+ 
+@@ -1211,8 +1336,28 @@ int CdReading() {
+ 
+ void ExecCd() { NOT_IMPLEMENTED; }
+ 
++CdlCB CdReadCallback(CdlCB func) {
++    CdlCB prev = cdread_callback;
++    cdread_callback = func;
++    return prev;
++}
++
+ int CdRead(int sectors, u_long* buf, int mode) {
+-    if (sectors <= 0 || open_track_at_cd_pos() != 0) {
++    if (sectors <= 0) {
++        return 0;
++    }
++    // CdRead issues a ReadN, which ends CDDA/XA playback and the data path
++    // like any other. It also swaps track_file to the data track, so a later
++    // Play must reopen its track rather than resume from this one.
++    Psyz_AudioLock();
++    is_playing = 0;
++    xa.active = 0;
++    need_cdda_rewind = 1;
++    data_read_active = 0;
++    data_sector_valid = 0;
++    int opened = open_track_at_sector_locked(CdPosToInt(&CD_pos));
++    Psyz_AudioUnlock();
++    if (opened != 0) {
+         return 0;
+     }
+ 
+@@ -1232,14 +1377,14 @@ int CdRead(int sectors, u_long* buf, int mode) {
+         break;
+     }
+ 
++    // libcd's CdRead seeks to the last Setloc target itself.
++    setloc_pending = 0;
+     long sector = CdPosToInt(&CD_pos);
++    int i;
+     Psyz_AudioLock();
+-    for (int i = 0; i < sectors; i++) {
+-        if (fseek(track_file, (sector + i) * SECTOR_SIZE, SEEK_SET) != 0) {
+-            break;
+-        }
++    for (i = 0; i < sectors; i++) {
+         unsigned char sector_raw[SECTOR_SIZE];
+-        if (fread(sector_raw, 1, SECTOR_SIZE, track_file) != SECTOR_SIZE) {
++        if (read_raw_sector((int)sector + i, sector_raw) < 0) {
+             break;
+         }
+         int user_offset;
+@@ -1259,8 +1404,42 @@ int CdRead(int sectors, u_long* buf, int mode) {
+         }
+         memcpy((char*)buf + i * sector_size, sector_raw + user_offset,
+                sector_size);
++        head_read_sector((int)sector + i, sector_raw);
+     }
+     Psyz_AudioUnlock();
++
++    // The read is synchronous, so it has already finished: do what libcd does
++    // when the last sector arrives, pause the drive and raise the read
++    // callback. Callers set up their in-flight state before calling CdRead,
++    // as the callback can fire any time after the call on hardware.
++    CD_com = CdlPause;
++    cdread_pending_intr = i == sectors ? CdlComplete : CdlDiskError;
++    cdread_pending = 1;
++    if (cdread_in_callback) {
++        // A callback chaining the next read: its completion is delivered once
++        // the running callback returns, rather than recursing into it.
++        return 1;
++    }
++    int last_failed = 0; // the callback just raised reported an error
++    cdread_in_callback = 1;
++    while (cdread_pending) {
++        int failed = cdread_pending_intr != CdlComplete;
++        cdread_pending = 0;
++        if (failed && last_failed) {
++            // A retry chained from the error callback failed too. Delivering
++            // it would loop here forever on a sector that cannot be read, so
++            // leave it unanswered, as a drive that stops responding would:
++            // the caller's timeout retries it later.
++            WARNF("CdRead retry failed, its callback is not raised");
++            break;
++        }
++        last_failed = failed;
++        if (cdread_callback) {
++            u_char status_result[8] = {(u_char)CD_status, 0, 0, 0, 0, 0, 0, 0};
++            cdread_callback(cdread_pending_intr, status_result);
++        }
++    }
++    cdread_in_callback = 0;
+     return 1;
+ }
+ 
+diff --git a/psyz/tests/test_libcd.c b/psyz/tests/test_libcd.c
+index ad0ad68..a0b8040 100644
+--- a/psyz/tests/test_libcd.c
++++ b/psyz/tests/test_libcd.c
+@@ -226,6 +226,37 @@ static void load_cue_data(int sectors) {
+     mount_cue();
+ }
+ 
++// Mounts a disc of two tracks, each in its own bin file.
++static void mount_two_files(
++    const char* type1, const void* data1, int sectors1, const char* type2,
++    const void* data2, int sectors2) {
++    const char* names[2] = {"track1.bin", "track2.bin"};
++    const void* data[2] = {data1, data2};
++    const int sectors[2] = {sectors1, sectors2};
++    char body[512] = "";
++    int i;
++    for (i = 0; i < 2; i++) {
++        char path[PATH_LEN];
++        FILE* f;
++        snprintf(path, sizeof(path), "%s/%s", dir, names[i]);
++        f = fopen(path, "wb");
++        if (f == NULL) {
++            zprintf("fopen %s\n", path);
++        }
++        zassert_ptr_ne(NULL, f);
++        fwrite(data[i], SECTOR_SIZE, sectors[i], f);
++        fclose(f);
++        add_bin(path);
++        append(body, sizeof(body), "FILE \"%s\" BINARY\n", names[i]);
++        append(
++            body, sizeof(body), "  TRACK %02d %s\n", i + 1, i ? type2 : type1);
++        append(body, sizeof(body), "    INDEX 01 00:00:00\n");
++    }
++    snprintf(cue, sizeof(cue), "%s/two.cue", dir);
++    write_text(cue, body);
++    mount_cue();
++}
++
+ static void start_read_at(int sector) {
+     CdlLOC loc;
+     CdIntToPos(sector, &loc);
+@@ -634,6 +665,299 @@ ZTEST(libcd, data_read_uses_the_read_callback) {
+     Psyz_CdSetReadCB(NULL);
+ }
+ 
++ZTEST(libcd, last_com_records_every_command) {
++    u_char r[8];
++    load_cue_data(4);
++
++    CdControlB(CdlNop, NULL, r);
++    zexpect_s32_eq(CdlNop, CdLastCom());
++    CdControlF(CdlGetlocP, NULL);
++    zexpect_s32_eq(CdlGetlocP, CdLastCom());
++    CdControl(CdlGetTN, NULL, r);
++    zexpect_s32_eq(CdlGetTN, CdLastCom());
++}
++
++ZTEST(libcd, getloc_results_reach_cdsync) {
++    // CdControlF takes no result buffer, so a caller polls the head with
++    // CdControlF(CdlGetlocP) and reads the response from the next CdSync.
++    u_long buf[2048 / 4];
++    u_char sr[8];
++    CdlLOC loc;
++    load_cue_data(4);
++
++    CdIntToPos(3, &loc);
++    zassert_s32_ne(0, CdControlB(CdlSetloc, (u_char*)&loc, NULL));
++    zassert_s32_ne(0, CdRead(1, buf, 0));
++
++    zassert_s32_ne(0, CdControlF(CdlGetlocP, NULL));
++    memset(sr, 0xCC, sizeof(sr));
++    zexpect_s32_eq(CdlComplete, CdSync(1, sr));
++    zexpect_u8_eq(0x01, sr[0]); // track
++    zexpect_u8_eq(0x01, sr[1]); // index
++    zexpect_u8_eq(loc.minute, sr[5]);
++    zexpect_u8_eq(loc.second, sr[6]);
++    zexpect_u8_eq(loc.sector, sr[7]);
++
++    zassert_s32_ne(0, CdControlF(CdlGetlocL, NULL));
++    memset(sr, 0xCC, sizeof(sr));
++    zexpect_s32_eq(CdlComplete, CdSync(1, sr));
++    zexpect_u8_eq(loc.minute, sr[0]);
++    zexpect_u8_eq(loc.second, sr[1]);
++    zexpect_u8_eq(loc.sector, sr[2]);
++}
++
++ZTEST(libcd, setloc_alone_leaves_the_head) {
++    // Setloc only sets the seek target: the head stays on the last sector
++    // read until a Read seeks to it.
++    u_long buf[2048 / 4];
++    u_char r[8];
++    CdlLOC loc;
++    load_cue_data(4);
++
++    CdIntToPos(1, &loc);
++    zassert_s32_ne(0, CdControl(CdlSetloc, (u_char*)&loc, NULL));
++    zassert_s32_ne(0, CdRead(1, buf, 0));
++    CdIntToPos(3, &loc);
++    zassert_s32_ne(0, CdControl(CdlSetloc, (u_char*)&loc, NULL));
++
++    zassert_s32_ne(0, CdControl(CdlGetlocP, NULL, r));
++    CdIntToPos(1, &loc);
++    zexpect_u8_eq(loc.minute, r[5]);
++    zexpect_u8_eq(loc.second, r[6]);
++    zexpect_u8_eq(loc.sector, r[7]);
++}
++
++ZTEST(libcd, getlocl_returns_the_sector_header) {
++    // Bytes 3..7 are the mode byte and subheader of the last sector read.
++    u_long buf[2048 / 4];
++    u_char r[8];
++    CdlLOC loc;
++    int i;
++    load_cue_data(4);
++
++    CdIntToPos(3, &loc);
++    zassert_s32_ne(0, CdControl(CdlSetloc, (u_char*)&loc, NULL));
++    zassert_s32_ne(0, CdRead(1, buf, 0));
++    zassert_s32_ne(0, CdControl(CdlGetlocL, NULL, r));
++    zexpect_u8_eq(loc.minute, r[0]);
++    zexpect_u8_eq(loc.second, r[1]);
++    zexpect_u8_eq(loc.sector, r[2]);
++    for (i = 3; i < 8; i++) {
++        // build_data_sector fills the header with 0xA0 + offset + sector
++        zexpect_u8_eq((u_char)(0xA0 + 12 + i + 3), r[i]);
++    }
++}
++
++ZTEST(libcd, stop_moves_the_head_to_the_first_track) {
++    u_long buf[2048 / 4];
++    u_char r[8];
++    CdlLOC loc;
++    load_cue_data(4);
++
++    CdIntToPos(3, &loc);
++    zassert_s32_ne(0, CdControl(CdlSetloc, (u_char*)&loc, NULL));
++    zassert_s32_ne(0, CdRead(1, buf, 0));
++    zassert_s32_ne(0, CdControlB(CdlStop, NULL, NULL));
++    zassert_s32_ne(0, CdControl(CdlGetlocP, NULL, r));
++    CdIntToPos(0, &loc);
++    zexpect_u8_eq(loc.minute, r[5]);
++    zexpect_u8_eq(loc.second, r[6]);
++    zexpect_u8_eq(loc.sector, r[7]);
++}
++
++static int g_cdread_cb_calls;
++static u_char g_cdread_cb_intr;
++static void count_cdread_cb(u_char intr, u_char* result) {
++    (void)result;
++    g_cdread_cb_calls++;
++    g_cdread_cb_intr = intr;
++}
++
++ZTEST(libcd, cdread_raises_the_read_callback) {
++    u_long buf[2048 / 4 * 2];
++    CdlLOC loc;
++    CdlCB prev;
++    load_cue_data(4);
++    g_cdread_cb_calls = 0;
++
++    prev = CdReadCallback(count_cdread_cb);
++    CdIntToPos(1, &loc);
++    zassert_s32_ne(0, CdControl(CdlSetloc, (u_char*)&loc, NULL));
++    zassert_s32_ne(0, CdRead(2, buf, CdlModeSpeed));
++    zexpect_s32_eq(1, g_cdread_cb_calls);
++    zexpect_u8_eq(CdlComplete, g_cdread_cb_intr);
++    // libcd pauses the drive once the last sector is in.
++    zexpect_s32_eq(CdlPause, CdLastCom());
++
++    zexpect_ptr_eq((void*)count_cdread_cb, (void*)CdReadCallback(prev));
++}
++
++ZTEST(libcd, cdinit_drops_the_read_callback) {
++    CdlCB prev = CdReadCallback(count_cdread_cb);
++    CdInit();
++    zexpect_ptr_eq(NULL, (void*)CdReadCallback(prev));
++}
++
++static int g_chain_reads_left;
++static int g_chain_depth;
++static int g_chain_max_depth;
++static void chain_cdread_cb(u_char intr, u_char* result) {
++    u_long buf[2048 / 4];
++    (void)intr;
++    (void)result;
++    g_cdread_cb_calls++;
++    g_chain_depth++;
++    if (g_chain_depth > g_chain_max_depth) {
++        g_chain_max_depth = g_chain_depth;
++    }
++    if (g_chain_reads_left-- > 0) {
++        CdRead(1, buf, 0);
++    }
++    g_chain_depth--;
++}
++
++ZTEST(libcd, cdread_chained_from_the_callback_does_not_recurse) {
++    // Streaming code often issues the next CdRead from the read callback.
++    // Each completion is delivered after the previous callback returns.
++    u_long buf[2048 / 4];
++    CdlLOC loc;
++    CdlCB prev;
++    load_cue_data(4);
++    g_cdread_cb_calls = 0;
++    g_chain_reads_left = 3;
++    g_chain_depth = 0;
++    g_chain_max_depth = 0;
++
++    prev = CdReadCallback(chain_cdread_cb);
++    CdIntToPos(0, &loc);
++    zassert_s32_ne(0, CdControl(CdlSetloc, (u_char*)&loc, NULL));
++    zassert_s32_ne(0, CdRead(1, buf, 0));
++    CdReadCallback(prev);
++
++    zexpect_s32_eq(4, g_cdread_cb_calls);
++    zexpect_s32_eq(1, g_chain_max_depth);
++}
++
++static void retry_cdread_cb(u_char intr, u_char* result) {
++    u_long buf[2048 / 4 * 2];
++    (void)result;
++    g_cdread_cb_calls++;
++    g_cdread_cb_intr = intr;
++    if (intr != CdlComplete && g_cdread_cb_calls < 100) {
++        CdRead(2, buf, 0); // same Setloc target, fails the same way
++    }
++}
++
++ZTEST(libcd, cdread_failing_retry_from_the_callback_returns) {
++    // Games re-issue a failed read from the error callback. A sector that
++    // cannot be read must not keep CdRead delivering errors forever.
++    u_long buf[2048 / 4 * 2];
++    CdlLOC loc;
++    CdlCB prev;
++    load_cue_data(4);
++    g_cdread_cb_calls = 0;
++
++    prev = CdReadCallback(retry_cdread_cb);
++    CdIntToPos(3, &loc); // the second sector is past the end of the image
++    zassert_s32_ne(0, CdControl(CdlSetloc, (u_char*)&loc, NULL));
++    CdRead(2, buf, 0);
++    CdReadCallback(prev);
++
++    zexpect_s32_eq(1, g_cdread_cb_calls);
++    zexpect_u8_eq(CdlDiskError, g_cdread_cb_intr);
++}
++
++static void recover_then_fail_cdread_cb(u_char intr, u_char* result) {
++    u_long buf[2048 / 4 * 2];
++    CdlLOC loc;
++    (void)result;
++    g_cdread_cb_calls++;
++    g_cdread_cb_intr = intr;
++    if (g_cdread_cb_calls == 1) {
++        CdIntToPos(1, &loc); // the retry reads a good sector
++        CdControl(CdlSetloc, (u_char*)&loc, NULL);
++        CdRead(1, buf, 0);
++    } else if (g_cdread_cb_calls == 2) {
++        CdIntToPos(3, &loc); // the next read fails again
++        CdControl(CdlSetloc, (u_char*)&loc, NULL);
++        CdRead(2, buf, 0);
++    }
++}
++
++ZTEST(libcd, cdread_error_after_a_good_retry_is_delivered) {
++    // Only back-to-back failures go unanswered: once a retry succeeds, a
++    // later failing read still raises its error callback.
++    u_long buf[2048 / 4 * 2];
++    CdlLOC loc;
++    CdlCB prev;
++    load_cue_data(4);
++    g_cdread_cb_calls = 0;
++
++    prev = CdReadCallback(recover_then_fail_cdread_cb);
++    CdIntToPos(3, &loc);
++    zassert_s32_ne(0, CdControl(CdlSetloc, (u_char*)&loc, NULL));
++    CdRead(2, buf, 0);
++    CdReadCallback(prev);
++
++    zexpect_s32_eq(3, g_cdread_cb_calls);
++    zexpect_u8_eq(CdlDiskError, g_cdread_cb_intr);
++}
++
++// Reads one sector off the data path and checks it is `sector`.
++static void expect_data_sector(int sector) {
++    unsigned char expected[SECTOR_SIZE];
++    u_char header[12];
++    u_char payload[2048];
++    build_data_sector(expected, sector);
++    zassert_s32_eq(CdlDataReady, CdReady(1, NULL));
++    zassert_s32_ne(0, CdGetSector(header, sizeof(header) / 4));
++    zassert_s32_ne(0, CdGetSector(payload, sizeof(payload) / 4));
++    if (memcmp(expected + 12, header, sizeof(header)) != 0) {
++        zprintf("expected the header of sector %d\n", sector);
++    }
++    zexpect_u8array_eq(expected + 12, header, sizeof(header));
++}
++
++ZTEST(libcd, data_read_after_pause_rereads_the_last_sector) {
++    // The drive holds on the last sector it delivered, so a ReadN without a
++    // new Setloc starts there again.
++    load_cue_data(4);
++    start_read_at(1);
++    expect_data_sector(1);
++    expect_data_sector(2);
++
++    CdControlB(CdlPause, NULL, NULL);
++    CdControlB(CdlReadN, NULL, NULL);
++    expect_data_sector(2);
++    expect_data_sector(3);
++
++    CdControlB(CdlStop, NULL, NULL);
++}
++
++ZTEST(libcd, cdread_reads_a_track_in_its_own_file) {
++    // A track in its own bin starts at offset 0 of that file, not at its
++    // absolute sector.
++    enum { kSectors = 4 };
++    unsigned char* raw;
++    u_long buf[2048 / 4];
++    CdlLOC loc;
++    int i;
++    raw = test_calloc(kSectors * 2, SECTOR_SIZE);
++    for (i = 0; i < kSectors * 2; i++) {
++        build_data_sector(raw + i * SECTOR_SIZE, i);
++    }
++    mount_two_files("MODE2/2352", raw, kSectors, "MODE2/2352",
++                    raw + kSectors * SECTOR_SIZE, kSectors);
++
++    CdIntToPos(kSectors + 1, &loc);
++    zassert_s32_ne(0, CdControl(CdlSetloc, (u_char*)&loc, NULL));
++    zassert_s32_eq(1, CdRead(1, buf, 0));
++    // build_data_sector's mode byte is not 2, so the payload follows the
++    // 16-byte Mode 1 header.
++    zexpect_u8array_eq(
++        raw + (kSectors + 1) * SECTOR_SIZE + 16, (u_char*)buf, 2048);
++}
++
+ ZTEST(libcd, readn_in_rt_mode_leaves_the_data_path_idle) {
+     u_char mode = CdlModeRT;
+     load_cue_data(4);
+@@ -677,11 +1001,10 @@ static void mount_bin_cue_pair(
+ // All ADPCM blocks use shift_in=0 (so shift=12) and filter=0, and every
+ // nibble is 0x1, so each decoded sample = (1 << 12) = 0x1000 (DC). After
+ // CD volume (0x3FFF) and main volume (0x3FFF) this comes out as 0x07FE.
+-static void build_xa_sector_file(
+-    unsigned char* sector, int sector_idx, unsigned char file) {
+-    // subheader: channel=0, submode=0x64 (audio|RT|Form2), CI=0x01
+-    // (stereo, 37800Hz, 4-bit ADPCM)
+-    const unsigned char sh[4] = {file, 0x00, 0x64, 0x01};
++static void build_xa_sector_ci(unsigned char* sector, int sector_idx,
++                               unsigned char file, unsigned char ci) {
++    // subheader: channel=0, submode=0x64 (audio|RT|Form2), coding info
++    const unsigned char sh[4] = {file, 0x00, 0x64, ci};
+     int i, b;
+     memset(sector, 0, 2352);
+     // sync
+@@ -712,6 +1035,12 @@ static void build_xa_sector_file(
+     // remaining bytes (0x18+18*128 .. 0x92F) stay zero (padding + EDC)
+ }
+ 
++static void build_xa_sector_file(
++    unsigned char* sector, int sector_idx, unsigned char file) {
++    // CI=0x01: stereo, 37800Hz, 4-bit ADPCM
++    build_xa_sector_ci(sector, sector_idx, file, 0x01);
++}
++
+ static void build_xa_sector(unsigned char* sector, int sector_idx) {
+     build_xa_sector_file(sector, sector_idx, 0x01);
+ }
+@@ -945,9 +1274,11 @@ ZTEST(libcd_playback, xa_filtered_stream_ends_in_silence) {
+     // Mirrors back-to-back voice clips: a short clip in file 1, the next clip
+     // in file 2, then unrelated audio that happens to reuse file 1 further
+     // into the disc. Once file 1 runs out the filter rejects every sector, so
+-    // hardware goes silent instead of jumping to the later file 1 sectors.
++    // hardware goes silent while the head crosses file 2 instead of jumping
++    // to the later file 1 sectors. At 8 sectors per silent block, file 2
++    // outlasts the frames pulled here.
+     const int kClip = 8;
+-    const int kOther = 128;
++    const int kOther = 256;
+     const int kLater = 8;
+     const int kSectors = kClip + kOther + kLater;
+     const int kClipFrames = kClip * 2352; // output frames at 44100 Hz
+@@ -1003,3 +1334,641 @@ ZTEST(libcd_playback, xa_filtered_stream_ends_in_silence) {
+         zassert_s16_eq(0, out[i * 2 + 1]);
+     }
+ }
++
++// Absolute sector reported by CdlGetlocL (the header of the last read sector).
++static int xa_getloc_sector(void) {
++    u_char r[8] = {0};
++    CdlLOC loc;
++    CdControl(CdlGetlocL, NULL, r);
++    loc.minute = r[0];
++    loc.second = r[1];
++    loc.sector = r[2];
++    loc.track = 0;
++    return CdPosToInt(&loc);
++}
++
++static void xa_start_filtered_stream(u_char mode) {
++    u_char param[8];
++    CdlLOC loc;
++
++    CdReset(1);
++
++    param[0] = mode | CdlModeRT | CdlModeSF;
++    CdControlB(CdlSetmode, param, NULL);
++    param[0] = 1;
++    param[1] = 0;
++    CdControlB(CdlSetfilter, param, NULL);
++
++    CdIntToPos(0, &loc);
++    CdControl(CdlSetloc, (u_char*)&loc, NULL);
++
++    Psyz_AudioPause();
++    Psyz_AudioLock();
++    CdControl(CdlReadN, NULL, NULL);
++}
++
++ZTEST(libcd_playback, xa_getloc_tracks_streamed_sectors) {
++    // One sector decodes to 2016 frames at 37800 Hz = 2352 frames at 44100 Hz,
++    // so CdlGetlocL should step one sector per 2352 pulled frames.
++    const int kSectors = 16;
++    const int kBlockFrames = 2352;
++    unsigned short* sample;
++    unsigned char* raw;
++    short* out;
++    int i, pos;
++    sample = test_calloc(kSectors * 2352 / 2, sizeof(unsigned short));
++    raw = (unsigned char*)sample;
++    for (i = 0; i < kSectors; i++) {
++        build_xa_sector(raw + i * 2352, i);
++    }
++    mount_bin_cue_pair(sample, kSectors * 2352 / 2, "MODE2/2352");
++
++    xa_start_filtered_stream(CdlModeSpeed);
++    out = test_calloc(kBlockFrames * 2, sizeof(short));
++    for (i = 1; i <= 8; i++) {
++        Psyz_SpuPullSamples(out, kBlockFrames);
++        pos = xa_getloc_sector();
++        if (pos < i - 1 || pos > i + 1) {
++            zprintf("block %d: CdlGetlocL at sector %d\n", i, pos);
++        }
++        zassert_s32_ge(i - 1, pos);
++        zassert_s32_le(i + 1, pos);
++    }
++    Psyz_AudioUnlock();
++}
++
++// Plays a filtered clip followed by kSilentBlocks of silence and returns how
++// many sectors CdlGetlocL advanced during the silence.
++static int xa_sectors_moved_through_silence(u_char mode, int kSilentBlocks) {
++    const int kClip = 8;
++    const int kOther = 320;
++    const int kSectors = kClip + kOther;
++    const int kBlockFrames = 2352; // one 2016-frame block at 44100 Hz
++    unsigned short* sample;
++    unsigned char* raw;
++    short* out;
++    int i, start, prev, pos;
++    sample = test_calloc(kSectors * 2352 / 2, sizeof(unsigned short));
++    raw = (unsigned char*)sample;
++    for (i = 0; i < kSectors; i++) {
++        build_xa_sector_file(raw + i * 2352, i, i < kClip ? 1 : 2);
++    }
++    mount_bin_cue_pair(sample, kSectors * 2352 / 2, "MODE2/2352");
++
++    xa_start_filtered_stream(mode);
++    out = test_calloc(kBlockFrames * 2, sizeof(short));
++    // Play the clip and the first silent block.
++    for (i = 0; i < kClip + 1; i++) {
++        Psyz_SpuPullSamples(out, kBlockFrames);
++    }
++    // The head leaves the clip at the drive rate rather than jumping ahead.
++    start = xa_getloc_sector();
++    if (start < kClip || start > kClip + 16) {
++        zprintf("first silent block: CdlGetlocL at sector %d\n", start);
++    }
++    zassert_s32_ge(kClip, start);
++    zassert_s32_le(kClip + 16, start);
++
++    prev = start;
++    for (i = 0; i < kSilentBlocks; i++) {
++        Psyz_SpuPullSamples(out, kBlockFrames);
++        pos = xa_getloc_sector();
++        if (pos < prev) {
++            zprintf("silent block %d: CdlGetlocL went back to %d\n", i, pos);
++        }
++        zassert_s32_ge(prev, pos);
++        prev = pos;
++    }
++    Psyz_AudioUnlock();
++    zassert_s32_lt(kSectors, prev);
++    return prev - start;
++}
++
++ZTEST(libcd_playback, xa_getloc_keeps_moving_through_silence) {
++    // Games loop an XA stream by polling CdlGetlocL until the read head passes
++    // the track's end sector. After the filtered channel runs out the drive
++    // keeps reading at 150 sectors/s, so the reported position must keep
++    // advancing while silence plays: 8 sectors per 2016-frame silent block.
++    const int kSilentBlocks = 24;
++    int moved = xa_sectors_moved_through_silence(CdlModeSpeed, kSilentBlocks);
++    if (moved < 8 * (kSilentBlocks - 1) || moved > 8 * (kSilentBlocks + 1)) {
++        zprintf("advanced %d sectors over %d silent blocks\n", moved,
++                kSilentBlocks);
++    }
++    zassert_s32_ge(8 * (kSilentBlocks - 1), moved);
++    zassert_s32_le(8 * (kSilentBlocks + 1), moved);
++}
++
++ZTEST(libcd_playback, xa_getloc_moves_at_single_speed_through_silence) {
++    // Without CdlModeSpeed the drive reads 75 sectors/s: 4 sectors per block.
++    const int kSilentBlocks = 24;
++    int moved = xa_sectors_moved_through_silence(0, kSilentBlocks);
++    if (moved < 4 * (kSilentBlocks - 1) || moved > 4 * (kSilentBlocks + 1)) {
++        zprintf("advanced %d sectors over %d silent blocks\n", moved,
++                kSilentBlocks);
++    }
++    zassert_s32_ge(4 * (kSilentBlocks - 1), moved);
++    zassert_s32_le(4 * (kSilentBlocks + 1), moved);
++}
++
++ZTEST(libcd_playback, xa_silence_stops_at_end_of_track) {
++    // The head cannot read past the last sector: once the silence runs off
++    // the end of the track the stream ends instead of reporting positions
++    // beyond the disc.
++    const int kClip = 8;
++    const int kOther = 128;
++    const int kSectors = kClip + kOther;
++    const int kBlockFrames = 2352;
++    unsigned short* sample;
++    unsigned char* raw;
++    short* out;
++    int i, pos;
++    sample = test_calloc(kSectors * 2352 / 2, sizeof(unsigned short));
++    raw = (unsigned char*)sample;
++    for (i = 0; i < kSectors; i++) {
++        build_xa_sector_file(raw + i * 2352, i, i < kClip ? 1 : 2);
++    }
++    mount_bin_cue_pair(sample, kSectors * 2352 / 2, "MODE2/2352");
++
++    xa_start_filtered_stream(CdlModeSpeed);
++    out = test_calloc(kBlockFrames * 2, sizeof(short));
++    for (i = 0; i < kClip + 32; i++) {
++        Psyz_SpuPullSamples(out, kBlockFrames);
++        pos = xa_getloc_sector();
++        if (pos >= kSectors) {
++            zprintf("block %d: CdlGetlocL past the track at %d\n", i, pos);
++        }
++        zassert_s32_lt(kSectors, pos);
++    }
++    Psyz_AudioUnlock();
++    // ...but it does get there, so a game waiting for the end sector loops.
++    if (pos != kSectors - 1) {
++        zprintf("head stopped at %d before the end of the track\n", pos);
++    }
++    zassert_s32_eq(kSectors - 1, pos);
++}
++
++// Asserts the middle of a pulled 2352-frame block is all `value`, skipping
++// the frames where the resampler crosses into a neighbouring block.
++static void xa_assert_block(const short* out, int block, short value) {
++    const int kBlockFrames = 2352;
++    const int kSettle = 64;
++    int i;
++    for (i = kSettle; i < kBlockFrames - kSettle; i++) {
++        if (out[i * 2 + 0] != value || out[i * 2 + 1] != value) {
++            zprintf("block %d frame %d: %d,%d instead of %d\n", block, i,
++                    out[i * 2 + 0], out[i * 2 + 1], value);
++        }
++        zassert_s16_eq(value, out[i * 2 + 0]);
++        zassert_s16_eq(value, out[i * 2 + 1]);
++    }
++}
++
++ZTEST(libcd_playback, xa_later_matching_sectors_play_when_reached) {
++    // The filter only rejects sectors as the head passes them: once it has
++    // crossed file 2 (8 sectors per silent block) the next file 1 sectors
++    // play, as they would on hardware.
++    const int kClip = 8;
++    const int kOther = 64;
++    const int kLater = 16;
++    const int kSectors = kClip + kOther + kLater;
++    const int kBlockFrames = 2352;
++    unsigned short* sample;
++    unsigned char* raw;
++    short* out;
++    int i;
++    sample = test_calloc(kSectors * 2352 / 2, sizeof(unsigned short));
++    raw = (unsigned char*)sample;
++    for (i = 0; i < kSectors; i++) {
++        unsigned char file = (i < kClip || i >= kClip + kOther) ? 1 : 2;
++        build_xa_sector_file(raw + i * 2352, i, file);
++    }
++    mount_bin_cue_pair(sample, kSectors * 2352 / 2, "MODE2/2352");
++
++    xa_start_filtered_stream(CdlModeSpeed);
++    out = test_calloc(kBlockFrames * 2, sizeof(short));
++    for (i = 0; i < kClip + kOther / 8 + 4; i++) {
++        Psyz_SpuPullSamples(out, kBlockFrames);
++        if (i == kClip + 2) {
++            xa_assert_block(out, i, 0);
++        }
++        if (i == kClip + kOther / 8 + 2) {
++            xa_assert_block(out, i, 0x07FE);
++        }
++    }
++    Psyz_AudioUnlock();
++}
++
++ZTEST(libcd_playback, xa_18900hz_stream_plays_without_gaps) {
++    // 18900 Hz sectors are interleaved twice as sparsely as 37800 Hz ones:
++    // a mono stream at double speed has one sector in 32. Each one plays for
++    // as long as the head takes to reach the next, so no silence in between.
++    const int kInterleave = 32;
++    const int kClip = 8;
++    const int kSectors = kClip * kInterleave;
++    const int kBlockFrames = 2352;
++    unsigned short* sample;
++    unsigned char* raw;
++    short* out;
++    int i, j;
++    sample = test_calloc(kSectors * 2352 / 2, sizeof(unsigned short));
++    raw = (unsigned char*)sample;
++    for (i = 0; i < kSectors; i++) {
++        // CI=0x04: mono, 18900Hz, 4-bit ADPCM
++        build_xa_sector_ci(
++            raw + i * 2352, i, i % kInterleave == 0 ? 1 : 2, 0x04);
++    }
++    mount_bin_cue_pair(sample, kSectors * 2352 / 2, "MODE2/2352");
++
++    xa_start_filtered_stream(CdlModeSpeed);
++    out = test_calloc(kBlockFrames * 2, sizeof(short));
++    // A mono sector decodes to 4032 frames, two pulled blocks each. A gap
++    // would be a whole silent block; allow the odd zero-crossing sample.
++    for (i = 0; i < (kClip - 1) * 2; i++) {
++        int silent = 0;
++        Psyz_SpuPullSamples(out, kBlockFrames);
++        for (j = 0; j < kBlockFrames; j++) {
++            if (out[j * 2] == 0) {
++                silent++;
++            }
++        }
++        if (silent >= 64) {
++            zprintf("block %d has %d silent frames\n", i, silent);
++        }
++        zassert_s32_lt(64, silent);
++    }
++    Psyz_AudioUnlock();
++}
++
++ZTEST(libcd_playback, xa_setfilter_switches_channel_mid_stream) {
++    // Games pick another file/channel of an interleaved stream with
++    // CdlSetfilter while it plays; the head picks it up from where it is.
++    const int kClip = 8;
++    const int kOther = 256;
++    const int kSectors = kClip + kOther;
++    const int kBlockFrames = 2352;
++    unsigned short* sample;
++    unsigned char* raw;
++    u_char param[8];
++    short* out;
++    int i;
++    sample = test_calloc(kSectors * 2352 / 2, sizeof(unsigned short));
++    raw = (unsigned char*)sample;
++    for (i = 0; i < kSectors; i++) {
++        build_xa_sector_file(raw + i * 2352, i, i < kClip ? 1 : 2);
++    }
++    mount_bin_cue_pair(sample, kSectors * 2352 / 2, "MODE2/2352");
++
++    xa_start_filtered_stream(CdlModeSpeed);
++    out = test_calloc(kBlockFrames * 2, sizeof(short));
++    for (i = 0; i < kClip + 4; i++) {
++        Psyz_SpuPullSamples(out, kBlockFrames);
++    }
++    xa_assert_block(out, i - 1, 0);
++
++    param[0] = 2;
++    param[1] = 0;
++    CdControlB(CdlSetfilter, param, NULL);
++    // Audio already decoded and buffered on the way to the SPU plays out
++    // before the new channel does.
++    for (int j = 0; j < 4; j++) {
++        Psyz_SpuPullSamples(out, kBlockFrames);
++    }
++    Psyz_AudioUnlock();
++    xa_assert_block(out, i + 3, 0x07FE);
++}
++
++ZTEST(libcd_playback, xa_getlocp_reports_head_position) {
++    // CdlGetlocP reports the same head as CdlGetlocL, as subchannel Q:
++    // track, index, position within the track, absolute position.
++    const int kSectors = 16;
++    const int kBlockFrames = 2352;
++    unsigned short* sample;
++    unsigned char* raw;
++    u_char r[8] = {0};
++    CdlLOC loc;
++    short* out;
++    int i, abs_sector, rel_sector;
++    sample = test_calloc(kSectors * 2352 / 2, sizeof(unsigned short));
++    raw = (unsigned char*)sample;
++    for (i = 0; i < kSectors; i++) {
++        build_xa_sector(raw + i * 2352, i);
++    }
++    mount_bin_cue_pair(sample, kSectors * 2352 / 2, "MODE2/2352");
++
++    xa_start_filtered_stream(CdlModeSpeed);
++    out = test_calloc(kBlockFrames * 2, sizeof(short));
++    for (i = 0; i < 4; i++) {
++        Psyz_SpuPullSamples(out, kBlockFrames);
++    }
++    abs_sector = xa_getloc_sector();
++    CdControl(CdlGetlocP, NULL, r);
++    Psyz_AudioUnlock();
++
++    zassert_s32_eq(0x01, r[0]);
++    zassert_s32_eq(0x01, r[1]);
++    loc.minute = r[5];
++    loc.second = r[6];
++    loc.sector = r[7];
++    zassert_s32_eq(abs_sector, CdPosToInt(&loc));
++    // Relative MSF has no 2-second lead-in; track 1 starts at sector 0.
++    loc.minute = r[2];
++    loc.second = r[3];
++    loc.sector = r[4];
++    rel_sector = CdPosToInt(&loc) + 150;
++    zassert_s32_eq(abs_sector, rel_sector);
++}
++
++ZTEST(libcd_playback, xa_getlocl_reports_filtered_out_sectors) {
++    // The head reads every sector, so GetlocL reports the subheader of the
++    // last one read even when the filter rejected it.
++    const int kClip = 8;
++    const int kOther = 64;
++    const int kSectors = kClip + kOther;
++    const int kBlockFrames = 2352;
++    unsigned short* sample;
++    unsigned char* raw;
++    u_char r[8] = {0};
++    short* out;
++    int i;
++    sample = test_calloc(kSectors * 2352 / 2, sizeof(unsigned short));
++    raw = (unsigned char*)sample;
++    for (i = 0; i < kSectors; i++) {
++        build_xa_sector_file(raw + i * 2352, i, i < kClip ? 1 : 2);
++    }
++    mount_bin_cue_pair(sample, kSectors * 2352 / 2, "MODE2/2352");
++
++    xa_start_filtered_stream(CdlModeSpeed);
++    out = test_calloc(kBlockFrames * 2, sizeof(short));
++    for (i = 0; i < kClip + 2; i++) {
++        Psyz_SpuPullSamples(out, kBlockFrames);
++    }
++    CdControl(CdlGetlocL, NULL, r);
++    Psyz_AudioUnlock();
++    zexpect_u8_eq(0x02, r[3]); // mode 2
++    zexpect_u8_eq(0x02, r[4]); // file 2, not the filter's file 1
++    zexpect_u8_eq(0x00, r[5]); // channel
++    zexpect_u8_eq(0x64, r[6]); // submode
++    zexpect_u8_eq(0x01, r[7]); // coding info
++}
++
++ZTEST(libcd_playback, xa_read_after_pause_resumes_at_the_head) {
++    // Without a new Setloc, a Read after Pause resumes at the most recently
++    // read sector instead of going back to the old Setloc target.
++    const int kSectors = 32;
++    const int kBlockFrames = 2352;
++    unsigned short* sample;
++    unsigned char* raw;
++    short* out;
++    int i, paused_at, pos;
++    sample = test_calloc(kSectors * 2352 / 2, sizeof(unsigned short));
++    raw = (unsigned char*)sample;
++    for (i = 0; i < kSectors; i++) {
++        build_xa_sector(raw + i * 2352, i);
++    }
++    mount_bin_cue_pair(sample, kSectors * 2352 / 2, "MODE2/2352");
++
++    xa_start_filtered_stream(CdlModeSpeed);
++    out = test_calloc(kBlockFrames * 2, sizeof(short));
++    for (i = 0; i < 6; i++) {
++        Psyz_SpuPullSamples(out, kBlockFrames);
++    }
++    Psyz_AudioUnlock();
++    CdControl(CdlPause, NULL, NULL);
++    paused_at = xa_getloc_sector();
++    zassert_s32_ge(1, paused_at);
++
++    Psyz_AudioLock();
++    CdControl(CdlReadS, NULL, NULL);
++    Psyz_SpuPullSamples(out, kBlockFrames);
++    pos = xa_getloc_sector();
++    Psyz_AudioUnlock();
++    if (pos < paused_at || pos > paused_at + 1) {
++        zprintf("paused at %d, resumed at %d\n", paused_at, pos);
++    }
++    zassert_s32_ge(paused_at, pos);
++    zassert_s32_le(paused_at + 1, pos);
++}
++
++// Absolute sector reported by CdlGetlocP.
++static int getlocp_sector(void) {
++    u_char r[8] = {0};
++    CdlLOC loc;
++    CdControl(CdlGetlocP, NULL, r);
++    loc.minute = r[5];
++    loc.second = r[6];
++    loc.sector = r[7];
++    loc.track = 0;
++    return CdPosToInt(&loc);
++}
++
++ZTEST(libcd_playback, cdda_getlocp_follows_playback) {
++    // Games poll CdlGetlocP during CD-DA playback to show the track time or
++    // to loop. 588 frames are one sector; a Play after a new Setloc seeks.
++    const int kSectors = 64;
++    const int kFramesPerSector = 2352 / 4;
++    unsigned short* sample;
++    u_char param[8];
++    CdlLOC loc;
++    s16* out;
++    sample = test_calloc(kSectors * 2352 / 2, sizeof(unsigned short));
++    // Every sample holds its sector number, to tell which sector plays.
++    for (int i = 0; i < kSectors * 2352 / 2; i++) {
++        sample[i] = (unsigned short)(i / (2352 / 2));
++    }
++    mount_bin_cue_pair(sample, kSectors * 2352 / 2, "AUDIO");
++
++    CdReset(1);
++    param[0] = CdlModeDA;
++    CdControl(CdlSetmode, param, NULL);
++    CdIntToPos(4, &loc);
++    CdControlB(CdlSetloc, (u_char*)&loc, NULL);
++
++    Psyz_AudioPause();
++    Psyz_AudioLock();
++    CdControlB(CdlPlay, NULL, NULL);
++    zexpect_s32_eq(4, getlocp_sector());
++
++    out = test_calloc(10 * kFramesPerSector * 2, sizeof(s16));
++    // Pull from the CD directly: the SPU's CD ring would read ahead by an
++    // amount that depends on what earlier tests left in it.
++    zassert_u32_eq(10 * kFramesPerSector,
++                   Psyz_CdPullSamples(out, 10 * kFramesPerSector));
++    zexpect_s32_eq(14, getlocp_sector());
++
++    zexpect_s32_eq(13, out[(10 * kFramesPerSector - 1) * 2]);
++
++    CdIntToPos(40, &loc);
++    CdControlB(CdlSetloc, (u_char*)&loc, NULL);
++    CdControlB(CdlPlay, NULL, NULL);
++    zexpect_s32_eq(40, getlocp_sector());
++    // The seek drops what was buffered from the old position.
++    zassert_u32_eq(kFramesPerSector, Psyz_CdPullSamples(out, kFramesPerSector));
++    zexpect_s32_eq(40, out[0]);
++    zexpect_s32_eq(40, out[(kFramesPerSector - 1) * 2]);
++    zexpect_s32_eq(41, getlocp_sector());
++    Psyz_AudioUnlock();
++}
++
++ZTEST(libcd_playback, cdda_play_after_cdread_restarts_at_the_head) {
++    // CdRead swaps the open track file. A Play without Setloc afterwards must
++    // seek to where CdRead left the head, not resume from the stale buffer.
++    const int kSectors = 64;
++    const int kFramesPerSector = 2352 / 4;
++    unsigned short* sample;
++    u_long data[2 * 2048 / sizeof(u_long)];
++    u_char param[8];
++    CdlLOC loc;
++    s16* out;
++    sample = test_calloc(kSectors * 2352 / 2, sizeof(unsigned short));
++    for (int i = 0; i < kSectors * 2352 / 2; i++) {
++        sample[i] = (unsigned short)(i / (2352 / 2));
++    }
++    mount_bin_cue_pair(sample, kSectors * 2352 / 2, "AUDIO");
++
++    CdReset(1);
++    param[0] = CdlModeDA;
++    CdControl(CdlSetmode, param, NULL);
++    CdIntToPos(4, &loc);
++    CdControlB(CdlSetloc, (u_char*)&loc, NULL);
++
++    Psyz_AudioPause();
++    Psyz_AudioLock();
++    CdControlB(CdlPlay, NULL, NULL);
++    out = test_calloc(kFramesPerSector * 2, sizeof(s16));
++    zassert_u32_eq(kFramesPerSector / 2,
++                   Psyz_CdPullSamples(out, kFramesPerSector / 2));
++    CdControlB(CdlPause, NULL, NULL);
++
++    CdIntToPos(30, &loc);
++    CdControlB(CdlSetloc, (u_char*)&loc, NULL);
++    zassert_s32_eq(1, CdRead(2, data, 0));
++    zexpect_s32_eq(31, getlocp_sector());
++
++    CdControlB(CdlPlay, NULL, NULL);
++    zassert_u32_eq(kFramesPerSector, Psyz_CdPullSamples(out, kFramesPerSector));
++    zexpect_s32_eq(31, out[0]);
++    zexpect_s32_eq(31, out[(kFramesPerSector - 1) * 2]);
++    Psyz_AudioUnlock();
++}
++
++ZTEST(libcd_playback, cdda_play_after_xa_read_restarts_at_the_head) {
++    // An XA read swaps the open track file, like CdRead. A Play without
++    // Setloc afterwards must seek to where the XA stream left the head, not
++    // resume the earlier CD-DA from its stale buffer and position.
++    const int kXaSectors = 16;
++    const int kCddaSectors = 64;
++    const int kFramesPerSector = 2352 / 4;
++    unsigned char* xa_raw;
++    unsigned short* cdda;
++    u_char param[8];
++    CdlLOC loc;
++    s16* out;
++    int xa_head, pos;
++    xa_raw = test_calloc(kXaSectors, SECTOR_SIZE);
++    for (int i = 0; i < kXaSectors; i++) {
++        build_xa_sector(xa_raw + i * SECTOR_SIZE, i);
++    }
++    cdda = test_calloc(kCddaSectors * SECTOR_SIZE / 2, sizeof(unsigned short));
++    for (int i = 0; i < kCddaSectors * SECTOR_SIZE / 2; i++) {
++        cdda[i] = 0x4000;
++    }
++    mount_two_files(
++        "MODE2/2352", xa_raw, kXaSectors, "AUDIO", cdda, kCddaSectors);
++
++    CdReset(1);
++    param[0] = CdlModeDA;
++    CdControl(CdlSetmode, param, NULL);
++    CdIntToPos(kXaSectors + 4, &loc);
++    CdControlB(CdlSetloc, (u_char*)&loc, NULL);
++
++    Psyz_AudioPause();
++    Psyz_AudioLock();
++    CdControlB(CdlPlay, NULL, NULL);
++    out = test_calloc(2352 * 2, sizeof(s16));
++    zassert_u32_eq(kFramesPerSector, Psyz_CdPullSamples(out, kFramesPerSector));
++    CdControlB(CdlPause, NULL, NULL);
++
++    param[0] = CdlModeSpeed | CdlModeRT | CdlModeSF;
++    CdControlB(CdlSetmode, param, NULL);
++    param[0] = 1;
++    param[1] = 0;
++    CdControlB(CdlSetfilter, param, NULL);
++    CdIntToPos(0, &loc);
++    CdControlB(CdlSetloc, (u_char*)&loc, NULL);
++    CdControlB(CdlReadS, NULL, NULL);
++    for (int i = 0; i < 3; i++) {
++        Psyz_CdPullSamples(out, 2352);
++    }
++    CdControlB(CdlPause, NULL, NULL);
++    xa_head = getlocp_sector();
++    zassert_s32_lt(kXaSectors, xa_head);
++
++    param[0] = CdlModeDA;
++    CdControlB(CdlSetmode, param, NULL);
++    CdControlB(CdlPlay, NULL, NULL);
++    zassert_u32_eq(kFramesPerSector, Psyz_CdPullSamples(out, kFramesPerSector));
++    pos = getlocp_sector();
++    Psyz_AudioUnlock();
++    if (pos < xa_head || pos > xa_head + 1) {
++        zprintf("XA left the head at %d, Play went on at %d\n", xa_head, pos);
++    }
++    zassert_s32_ge(xa_head, pos);
++    zassert_s32_le(xa_head + 1, pos);
++    // The samples come from the XA sector under the head, not the CD-DA.
++    zexpect_s32_ne(0x4000, out[0]);
++}
++
++ZTEST(libcd_playback, xa_resumes_on_time_after_a_gap) {
++    // An interleaved stream (one file 1 sector in 8) with a gap whose length
++    // is not a multiple of 8. The drive reads a sector every 294 output
++    // frames at double speed, so the later sectors must start playing as the
++    // head reaches them, not at the end of a longer silent block.
++    const int kClipEnd = 32;
++    const int kLater = kClipEnd + 61;
++    const int kSectors = kLater + 64;
++    const int kBlockFrames = 2352;
++    const int kBlocks = 14;
++    const int kFramesPerSector = 2352 / 8; // at 44100 Hz
++    const int kExpected = (kLater - kClipEnd) * kFramesPerSector;
++    unsigned short* sample;
++    unsigned char* raw;
++    short* out;
++    int i, f, quiet;
++    sample = test_calloc(kSectors * 2352 / 2, sizeof(unsigned short));
++    raw = (unsigned char*)sample;
++    for (i = 0; i < kSectors; i++) {
++        int in_clip = i < kClipEnd && i % 8 == 0;
++        int in_later = i >= kLater && (i - kLater) % 8 == 0;
++        build_xa_sector_file(raw + i * 2352, i, in_clip || in_later ? 1 : 2);
++    }
++    mount_bin_cue_pair(sample, kSectors * 2352 / 2, "MODE2/2352");
++
++    xa_start_filtered_stream(CdlModeSpeed);
++    out = test_calloc(kBlocks * kBlockFrames * 2, sizeof(short));
++    for (i = 0; i < kBlocks; i++) {
++        Psyz_SpuPullSamples(out + i * kBlockFrames * 2, kBlockFrames);
++    }
++    Psyz_AudioUnlock();
++
++    // Measure the silence between the clip and the later sectors: its length
++    // does not depend on how far the SPU ring reads ahead. Block edges dip
++    // briefly, so only a long run of quiet frames counts.
++    quiet = 0;
++    for (f = 0; f < kBlocks * kBlockFrames; f++) {
++        if (out[f * 2] <= 0x400) {
++            quiet++;
++        } else if (quiet >= 1000) {
++            break;
++        } else {
++            quiet = 0;
++        }
++    }
++    zassert_s32_lt(kBlocks * kBlockFrames, f);
++    if (quiet < kExpected - 64 || quiet > kExpected + 64) {
++        zprintf("%d silent frames, the head crosses the gap in %d\n", quiet,
++                kExpected);
++    }
++    zassert_s32_ge(kExpected - 64, quiet);
++    zassert_s32_le(kExpected + 64, quiet);
++}

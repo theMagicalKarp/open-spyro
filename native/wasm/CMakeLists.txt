@@ -31,6 +31,11 @@ list(FILTER psyz_core EXCLUDE REGEX "^$")
 list(TRANSFORM psyz_core PREPEND ${PSYZ}/)
 # The software sqrt (PsyZ's default) and the SPU emulator are also core.
 list(APPEND psyz_core ${PSYZ}/src/psyz/libgte_sw_sqrt.c ${PSYZ}/src/psyz/psyz_spu.c)
+# Fixes PsyZ does not have yet (patches/psyz, applied to build-dir copies).
+# The libcd read-head patch is contingent on psyz#248; see patches/psyz/README.md.
+set(PSYZ_REPO ${ROOT}/external/psyz)
+include(${CMAKE_CURRENT_SOURCE_DIR}/psyz_patches.cmake)
+psyz_patch_sources(psyz_core)
 
 # --no-wasm-opt: clang otherwise runs any wasm-opt it finds on PATH after
 # linking, which makes the output depend on the machine and strips the name

@@ -50,29 +50,3 @@ void shim_mul_matrix0(short m0[3][3], short m1[3][3], short out[3][3]) {
   }
   memcpy(out, r, sizeof(r));
 }
-
-/* PsyZ does not implement CdlGetlocP. Its result is built from CdlGetlocL
- * (the XA read position while streaming) and handed back by the next
- * CdSync, as the PS1's interrupt would: the game reads only the absolute MSF
- * (bytes 5..7) to keep its music read head, which is where a resume after
- * the pause menu restarts the stream. */
-void shim_cd_track(ShimCdTrack *t, unsigned char com,
-                   const unsigned char *locl) {
-  if (com == SHIM_CDL_GETLOCP && locl != NULL) {
-    t->getlocp[0] = 1; /* track */
-    t->getlocp[1] = 1; /* index */
-    t->getlocp[2] = locl[0];
-    t->getlocp[3] = locl[1];
-    t->getlocp[4] = locl[2];
-    t->getlocp[5] = locl[0];
-    t->getlocp[6] = locl[1];
-    t->getlocp[7] = locl[2];
-  }
-  t->last_com = com;
-}
-
-void shim_cd_sync_result(const ShimCdTrack *t, unsigned char *result) {
-  if (result != NULL && t->last_com == SHIM_CDL_GETLOCP) {
-    memcpy(result, t->getlocp, sizeof(t->getlocp));
-  }
-}

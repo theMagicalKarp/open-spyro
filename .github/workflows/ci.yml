@@ -119,6 +119,10 @@ jobs:
       - name: Unit tests (host code)
         run: make native-test
 
+      # PsyZ's own suite with patches/psyz applied (fetches PsyZ's SDL submodule).
+      - name: PsyZ tests (patched)
+        run: make psyz-test
+
       # src/native/handasm is generated (plus native patches); the committed
       # files must be what the generator makes from asm/text.s.
       - name: Hand-asm translation is up to date

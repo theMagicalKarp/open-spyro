@@ -3825,7 +3825,9 @@ int CdRead(int sectors, void *buf, int mode);
 /* 0x8006623c: libcd CdReadCallback: installs the data-arrival callback for
  * libcd reads at 0x80075144. Distinct from CdSyncCallback/CdReadyCallback —
  * this one is invoked per sector by the CdRead state machine (CdReadStart saves
- * and restores it around the actual read). Returns previous; NULL disables. */
+ * and restores it around the actual read). Returns previous; NULL disables.
+ * The native build links PsyZ's CdReadCallback (CdlCB) directly, so callbacks
+ * take libcd's (u_char intr, u_char *result) signature. */
 void *CdReadCallback(void *func);
 
 /* 0x80066254: Sony SDK internal — libcd read-break callback install (sets
@@ -4938,7 +4940,7 @@ void TransposePackedMatrix(unsigned int *dst, unsigned int *src);
 /* 0x80016490: CD read-completion callback (CdReadCallback): on CdlComplete
  * clears the in-flight + watchdog state, otherwise re-seeks and re-issues the
  * read. */
-void CdReadCompleteCallback(unsigned char intr);
+void CdReadCompleteCallback(unsigned char intr, unsigned char *result);
 
 /* 0x8002ba68: Blank the display and reset CD, callbacks, pads and GPU before
  * handing the machine to another executable (LaunchCrashDemo). */

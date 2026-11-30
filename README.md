@@ -63,6 +63,9 @@ src/ (matched C) ───┤                                 (byte-identical)
   hand-written asm is translated to C, and the game is compiled for wasm32 so it
   keeps 32-bit pointers and PS1 RAM at its real addresses, then wasm2c'd back to
   C for the host compiler _(details in [`docs/native.md`](docs/native.md))_.
+  Music looping and the CD read callback depend on a libcd fix carried in
+  [`patches/psyz/`](patches/psyz/README.md) until
+  [psyz#248](https://github.com/Xeeynamo/psyz/issues/248) lands upstream.
 - **The PS1 build** keeps the decompilation honest. Every commit must still
   rebuild the original disc files byte for byte, so the native port can never
   drift from what the original code does.

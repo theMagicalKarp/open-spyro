@@ -221,77 +221,19 @@ void SetSpuVoiceVolumeLR(int voice, short l, short r) {
 /* ---- libcd ------------------------------------------------------------------
  */
 
-/* PsyZ reads sectors synchronously, so the read is complete when CdRead
- * returns and the shim raises the CdlComplete callback right then: the PS1's
- * CD interrupt can arrive at any point after the call, and every game caller
- * raises its in-flight flag before calling CdRead (load/cd_stream.c). */
-/* The game's handler takes the interrupt code only
- * (CdReadCompleteCallback(unsigned char)); a wasm indirect call must use the
- * callee's exact signature. */
-typedef void (*GameCdReadCB)(unsigned char intr);
-static GameCdReadCB cd_read_cb;
-
-void *Shim_CdReadCallback(void *func) {
-  GameCdReadCB prev = cd_read_cb;
-
-  cd_read_cb = (GameCdReadCB)func;
-  return (void *)prev;
-}
-
-/* libcd's last command byte (CdLastCom). PsyZ never records it, so the shim
- * tracks every command the game issues: TickCdMusicStream only trusts the
- * position in its CdSync result while the last command is CdlGetlocP, which
- * PsyZ does not implement (shim_cd_track builds its result from CdlGetlocL).
- * Not CdControlB: its CdSync copies GetlocL's cached status-only result over
- * the position. */
-static ShimCdTrack cd_track;
-_Static_assert(SHIM_CDL_GETLOCP == CdlGetlocP, "libcd CdlGetlocP");
-
-static void cd_track_com(unsigned char com) {
-  unsigned char locl[8];
-  int have = com == CdlGetlocP && CdControl(CdlGetlocL, NULL, locl);
-
-  shim_cd_track(&cd_track, com, have ? locl : NULL);
-}
-
-int Shim_CdRead(int sectors, u_long *buf, int mode) {
-  int ok;
-
-  cd_track_com(CdlReadN);
-  ok = CdRead(sectors, buf, mode);
-
-  if (cd_read_cb) {
-    cd_read_cb(ok ? CdlComplete : CdlDiskError);
-  }
-  return ok;
-}
-
-int CallCdSync(int mode, unsigned char *result) {
-  int ret = CdSync(mode, result);
-
-  shim_cd_sync_result(&cd_track, result);
-  return ret;
-}
-
-int Shim_CdControl(unsigned char com, unsigned char *param,
-                   unsigned char *result) {
-  cd_track_com(com);
-  return CdControl(com, param, result);
-}
+int CallCdSync(int mode, unsigned char *result) { return CdSync(mode, result); }
 
 int CdControlBlocking(int com, unsigned char *param, unsigned char *result) {
-  cd_track_com((unsigned char)com);
   return CdControlB(com, param, result);
 }
 
 int CdControlForce(unsigned char com, unsigned char *param) {
-  cd_track_com(com);
   return CdControlF(com, param);
 }
 
 /* libcd's CdLastCom (0x80063aac, between CdMode and CdLastPos), not a
  * status byte. */
-int GetCdStatusByte(void) { return cd_track.last_com; }
+int GetCdStatusByte(void) { return CdLastCom(); }
 
 /* ---- libpad (direct mode) ---------------------------------------------------
  */
