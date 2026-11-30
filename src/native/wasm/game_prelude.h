@@ -12,13 +12,6 @@
  * is not libspu's SpuInit, which the game reaches as InitSpu. */
 #define SpuInit Game_SpuInit
 
-/* CdRead goes through the SDK shim (sdk_shim.c), which completes the read
- * and raises the CdReadCallback the game registered. */
-#define CdRead Shim_CdRead
-#define CdReadCallback Shim_CdReadCallback
-/* CdControl goes through the shim too, which records the last command. */
-#define CdControl Shim_CdControl
-
 /* PsyZ declares these with other return types than the game's prototypes
  * but does not define them; the shim defines them under the game's
  * signature. */

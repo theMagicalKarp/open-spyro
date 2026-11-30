@@ -934,8 +934,9 @@ void RestartStalledCdRead(void) {
 /* CD read-completion callback (registered via CdReadCallback). On CdlComplete
    (intr == 2) the read finished cleanly, so clear the in-flight flag and the
    stall-watchdog state; on any other interrupt the read stalled, so re-seek
-   (CdControl) and re-issue the original CdRead. (0x80016490, 112 bytes.) */
-void CdReadCompleteCallback(unsigned char intr) {
+   (CdControl) and re-issue the original CdRead. `result` (libcd's CdlCB
+   status bytes) is unused. (0x80016490, 112 bytes.) */
+void CdReadCompleteCallback(unsigned char intr, unsigned char *result) {
   if (intr == 2) {
     g_nCdReadInFlight = 0;
     g_nCdStallWatchdogTicks = 0;
