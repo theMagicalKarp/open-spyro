@@ -52,7 +52,7 @@ BREW_FORMULAE=(cmake)
 LINUX_PACKAGES="build-essential clang cmake curl xz-utils pkg-config \
   libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
   libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev libdecor-0-dev \
-  libegl-dev libgl-dev libgles-dev libdrm-dev libgbm-dev libasound2-dev libpulse-dev \
+  libegl-dev libdrm-dev libgbm-dev libasound2-dev libpulse-dev \
   libpipewire-0.3-dev libudev-dev libdbus-1-dev"
 # =============================================================================
 

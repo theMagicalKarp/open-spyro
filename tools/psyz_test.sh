@@ -5,9 +5,14 @@
 # psyz_patches.cmake) but never runs PsyZ's tests, so a patch could break
 # PsyZ behaviour no open-spyro test covers. This copies external/psyz into
 # build/psyz-test/ (the submodule stays clean), applies every
-# patches/psyz/*.patch in name order, and runs PsyZ's `make test` (the native
+# patches/psyz/*.patch in name order, and runs PsyZ's full suite (the native
 # host runner, ztest) there. Each run re-syncs the copy, so patch edits and
 # submodule bumps are picked up; PsyZ's test build dir is kept between runs.
+#
+# Only the sdl3_gpu pass of PsyZ's `make test` runs: that is the renderer the
+# native build uses. Its second pass (sdl3_gl, gpu::/native:: only, non-macOS)
+# exercises a renderer open-spyro never builds, and its image tests depend on
+# the host's software GL (Mesa llvmpipe in CI).
 #
 #   tools/psyz_test.sh                       # make psyz-test
 #   RUNNER_ARGS="--filter='libcd::*'" tools/psyz_test.sh
@@ -42,4 +47,13 @@ done
 # PsyZ defaults to Ninja; fall back to Makefiles where it is not installed.
 gen=Ninja
 command -v ninja >/dev/null || gen="Unix Makefiles"
-make -C "$COPY/psyz" test CMAKE_GEN="$gen" ${RUNNER_ARGS:+RUNNER_ARGS="$RUNNER_ARGS"}
+cd "$COPY/psyz"
+build=tests/build/sdl3-gpu-hw
+cmake -G"$gen" --log-level=WARNING -DGTE_USE_HW_SQRT=ON -DCMAKE_BUILD_TYPE=Debug \
+  -S tests/ -B "$build"
+cmake --build "$build"
+# RUNNER_ARGS is shell-quoted (--filter='libcd::*'), as PsyZ's Makefile takes it.
+eval "runner_args=(${RUNNER_ARGS:-})"
+[ "$(uname -s)" = Linux ] && export SDL_VIDEODRIVER=offscreen
+python3 ../ztest/zrunner.py native --exe "$build/psyz_tests" --workdir tests \
+  ${runner_args[@]+"${runner_args[@]}"}
