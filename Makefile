@@ -18,7 +18,7 @@ CLANG_FORMAT := $(UVRUN) -- clang-format
 CFMT_SRC     := $(shell find src include native -name '*.[ch]' -o -name '*.cpp')
 CFMT_WIP     := $(shell find src -name '*.c.wip')
 
-.PHONY: help setup setup-iso docker shell verify-toolchain extract split build verify check wad iso progress lint lint-py lint-c fmt fmt-py fmt-c clean native native-run native-gate native-test psyz-test compdb
+.PHONY: help setup setup-iso docker shell verify-toolchain extract split build verify check wad iso progress lint lint-py lint-c fmt fmt-py fmt-c clean native native-run native-gate native-test native-regress psyz-test compdb
 
 help: ## Print this help (default target)
 	@echo "open-spyro — make targets:"
@@ -43,6 +43,7 @@ help: ## Print this help (default target)
 	@echo "  native       Build the native executable: macOS arm64, Linux arm64/x86_64 (build/native/spyro; needs tools/native_setup.sh)"
 	@echo "  native-run   Run it with spyro.toml (NATIVE_ARGS=\"--frames 300 --screenshot out.bmp\" to pass options)"
 	@echo "  native-test  Build + run the native host unit tests (build/native-test; needs only a C compiler + cmake)"
+	@echo "  native-regress  Scripted runs into earlier crashes, interpolation off/120/144 (needs the disc; CASE=name)"
 	@echo "  psyz-test    Run PsyZ's own test suite with patches/psyz applied (build/psyz-test)"
 	@echo "  compdb       Write compile_commands.json (all C: game, overlays, native) for clangd / editors"
 	@echo "  native-gate  ILP32 gate: native level load vs a DuckStation savestate (SAVESTATE=path.sav)"
@@ -154,6 +155,11 @@ native-test: ## Build + run the native host unit tests (native/tests; no wasm to
 	cmake -S native/tests -B build/native-test -DCMAKE_BUILD_TYPE=Debug >/dev/null
 	cmake --build build/native-test -j $(NATIVE_JOBS)
 	ctest --test-dir build/native-test --output-on-failure
+
+# Scripted runs into crashes fixed earlier (tools/native_regress.sh); each must
+# exit 0 with interpolation off and at 120/144 fps. Needs the disc: local-only.
+native-regress: native ## Scripted regression runs (needs the disc; CASE=name filters)
+	bash tools/native_regress.sh $(CASE)
 
 # PsyZ's tests against a patched copy (build/psyz-test): a patches/psyz change
 # must keep PsyZ's suite green, not only open-spyro's. RUNNER_ARGS passes through.

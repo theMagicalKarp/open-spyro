@@ -34,8 +34,8 @@ int native_log_level(void);
 /* --fast: no frame limiter, and VSync(-1) counts blocking VSyncs instead of
    wall time, so game time advances one vblank per VSync (deterministic). */
 int native_fast(void);
-/* Added to PsyZ's wall-time VSync(-1) when not fast, so the count carries on
-   from the VSyncs run when a fast start ends (debug.start.level). */
+/* Added to the wall-time vblank count when not fast, so the count carries
+   on from the VSyncs run when a fast start ends (debug.start.level). */
 int native_vsync_offset(void);
 /* debug.start.level: blocking VSyncs are not shown until the level is in
    play. */
@@ -54,6 +54,25 @@ double native_view_top_band(void);
 void native_cycle_resolution_scale(void);
 /* From the window's resize events: its new size in pixels. */
 void native_window_resized(int w, int h);
+
+/* present.c: frames shown at video.fps (FPS, 0 = the display's refresh
+   rate), with in-between frames drawn when INTERPOLATE; before the game
+   runs. */
+void native_present_init(int fps, int interpolate);
+/* main.c: after each present, --dump-presents. */
+void native_present_dump(void);
+/* The game's blocking VSync: shows the frames due before the next vblank,
+   then waits for it. */
+void native_present_vsync(void);
+/* Whether the game's frame loop presents (video.interpolate, above 30
+   fps). */
+int native_interpolating(void);
+/* VSync(-1): the vblank count (59.94 Hz wall time, or blocking VSyncs under
+   --fast). */
+u32 native_vsync_count(void);
+/* VSync(1): the lines since the last blocking VSync returned (64 us a
+   line, as PsyZ approximates them), 16 bits. */
+u32 native_vsync_lines(void);
 
 /* audio.c: runs the SPU and feeds the output device; once per blocking
    VSync. */

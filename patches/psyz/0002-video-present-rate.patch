@@ -1,0 +1,148 @@
+video: Psyz_VideoSetPresentRate and Psyz_VideoPresent
+
+A game that shows more frames than the console did (interpolated frames
+between its fixed-rate simulation ticks) needs to present on its own clock
+while VSync keeps the console's. PsyZ only presents inside a blocking
+Psyz_VideoVSync, which then waits a console frame.
+
+- Psyz_VideoPresent: show the display area and poll events now, without
+  pacing; the caller paces. Updates the frame statistics as a blocking
+  VSync does.
+- Psyz_VideoSetPresentRate: the rate those presents happen at. Driver VSync
+  (PSYZ_VSYNC_AUTO) is matched against it instead of the console's rate, so
+  a 120 Hz present rate on a 120 Hz monitor uses driver VSync. 0 (the
+  default) keeps the console's rate; Psyz_VideoVSync's counter and its own
+  pacing are unchanged.
+
+diff --git a/psyz/include/psyz/video.h b/psyz/include/psyz/video.h
+index 0dd7581..247bff2 100644
+--- a/psyz/include/psyz/video.h
++++ b/psyz/include/psyz/video.h
+@@ -284,6 +284,32 @@ unsigned Psyz_VideoGetInternalResolution(void);
+  */
+ int Psyz_VideoVSync(int mode);
+ 
++/**
++ * @brief Set the rate frames are presented at
++ *
++ * By default frames are presented at the console's refresh rate, one per
++ * blocking Psyz_VideoVSync. A game that renders more frames than the console
++ * shows (interpolated ones, say) presents them itself with Psyz_VideoPresent
++ * and paces them on its own clock; the present rate is what driver VSync is
++ * matched against (PSYZ_VSYNC_AUTO uses it when the monitor runs at that
++ * rate). Psyz_VideoVSync's counter and pacing keep the console's rate.
++ *
++ * @param fps Frames per second, or 0 for the console's refresh rate
++ * @return 0 on success, -1 if fps is negative
++ */
++int Psyz_VideoSetPresentRate(double fps);
++
++/**
++ * @brief Present the display now, without pacing
++ *
++ * Shows the display area and polls events, as a blocking Psyz_VideoVSync
++ * does, but returns without waiting for the next vertical blank: the caller
++ * paces.
++ *
++ * @return 1 if the present waits on driver VSync, else 0
++ */
++int Psyz_VideoPresent(void);
++
+ /**
+  * @brief Get frame timing statistics
+  *
+diff --git a/psyz/src/platform/sdl3_common.h b/psyz/src/platform/sdl3_common.h
+index b207818..63c8454 100644
+--- a/psyz/src/platform/sdl3_common.h
++++ b/psyz/src/platform/sdl3_common.h
+@@ -197,6 +197,9 @@ static Uint64 last_frame_time = 0;
+ static Uint64 finish_time = 0;
+ static Uint64 frame_deadline = 0; // when the frame limiter releases the frame
+ static PsyzVsyncMode vsync_mode = PSYZ_VSYNC_AUTO;
++// Psyz_VideoSetPresentRate: the rate frames are shown at, when it is not the
++// console's (0)
++static double present_rate = 0;
+ static PsyzDitherMode dither_mode = PSYZ_DITHER_AUTO;
+ static bool use_driver_vsync = false;
+ static PsyzVideoStats gpu_stats = {0};
+@@ -467,6 +470,11 @@ static double GetElapsedMicroseconds(Uint64 start, Uint64 end) {
+     return ((double)(end - start) * 1000000.0) / (double)perf_frequency;
+ }
+ 
++// The rate driver VSync is matched against: the present rate when one is set.
++static double PresentRate(void) {
++    return present_rate > 0 ? present_rate : target_frame_rate;
++}
++
+ static void ConfigureVSync(double target_fps) {
+     if (vsync_mode == PSYZ_VSYNC_ON) {
+         use_driver_vsync = PlatformBackend_SetDriverVsync(true);
+@@ -517,7 +525,7 @@ static void UpdateTargetFramerate(double fps) {
+     target_frame_time_us = 1000000.0 / fps;
+     last_frame_time = SDL_GetPerformanceCounter();
+     frame_deadline = last_frame_time;
+-    ConfigureVSync(target_frame_rate);
++    ConfigureVSync(PresentRate());
+ }
+ 
+ static bool SDLCALL Sdl3Common_AppEventWatch(void* userdata, SDL_Event* event) {
+@@ -586,7 +594,7 @@ static void Sdl3Common_ApplyPendingTimingReset(void) {
+     finish_time = last_frame_time;
+     last_vsync_us = (Uint32)(SDL_GetTicksNS() / 1000);
+     if (sdl3_window && is_platform_init_successful) {
+-        ConfigureVSync(target_frame_rate);
++        ConfigureVSync(PresentRate());
+     }
+ }
+ 
+@@ -696,13 +704,40 @@ int Psyz_VideoVSync(int mode) {
+     return ret;
+ }
+ 
++int Psyz_VideoSetPresentRate(double fps) {
++    if (fps < 0) {
++        return -1;
++    }
++    present_rate = fps;
++    if (sdl3_window && is_platform_init_successful) {
++        ConfigureVSync(PresentRate());
++    }
++    return 0;
++}
++
++int Psyz_VideoPresent(void) {
++    Sdl3Common_ApplyPendingTimingReset();
++    PlatformBackend_Present();
++    PollEvents();
++
++    Uint64 now = SDL_GetPerformanceCounter();
++    gpu_stats.last_frame_time_us = GetElapsedMicroseconds(last_frame_time, now);
++    gpu_stats.last_draw_time_us =
++        GetElapsedMicroseconds(last_frame_time, finish_time);
++    gpu_stats.target_frame_time_us = 1000000.0 / PresentRate();
++    gpu_stats.total_frames++;
++    gpu_stats.using_driver_vsync = use_driver_vsync;
++    last_frame_time = now;
++    return use_driver_vsync;
++}
++
+ int Psyz_VideoSetVsyncMode(PsyzVsyncMode mode) {
+     if (mode < 0 || mode > 3) {
+         return -1;
+     }
+     vsync_mode = mode;
+     if (sdl3_window && is_platform_init_successful) {
+-        ConfigureVSync(target_frame_rate);
++        ConfigureVSync(PresentRate());
+     }
+     return 0;
+ }
+@@ -1105,7 +1140,7 @@ static void PollEvents(void) {
+         case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+         case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
+             if (is_platform_init_successful) {
+-                ConfigureVSync(target_frame_rate);
++                ConfigureVSync(PresentRate());
+             }
+             break;
+         case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:

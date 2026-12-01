@@ -121,10 +121,15 @@ set(WASM2C_SOURCES ${WASM2C_RT}/wasm-rt-impl.c ${WASM2C_RT}/wasm-rt-mem-impl.c)
 # rest of PsyZ's platform layer (threads, audio, card files) is replaced by
 # single-threaded wasm-side stubs (src/native/wasm/psyz_bridge.c); audio
 # output is src/native/host/audio.c.
-add_library(psyz_platform STATIC
+# patches/psyz apply here as in the wasm side's core (wasm/psyz_patches.cmake).
+set(PSYZ_REPO ${ROOT}/external/psyz)
+include(${CMAKE_CURRENT_SOURCE_DIR}/wasm/psyz_patches.cmake)
+set(psyz_platform_sources
     ${PSYZ}/src/platform/sdl3_gpu.c
     ${PSYZ}/src/platform/sdl3_software.c
     ${PSYZ}/src/platform/sdl3_log.c)
+psyz_patch_sources(psyz_platform_sources)
+add_library(psyz_platform STATIC ${psyz_platform_sources})
 target_compile_definitions(psyz_platform PUBLIC __psyz
     PRIVATE _FILE_OFFSET_BITS=64 "PSYZ_TITLE=\"open-spyro\"")
 # PRIVATE: PsyZ's include/ shadows system headers (setjmp.h) that the wasm2c
@@ -160,6 +165,8 @@ add_executable(spyro
     ${ROOT}/src/native/host/diag_stats.c
     ${ROOT}/src/native/host/imports.c
     ${ROOT}/src/native/host/keymap.c
+    ${ROOT}/src/native/host/pacer.c
+    ${ROOT}/src/native/host/present.c
     ${ROOT}/src/native/host/audio.c
     ${ROOT}/src/native/host/audio_format.c
     ${ROOT}/src/native/host/host_io.c

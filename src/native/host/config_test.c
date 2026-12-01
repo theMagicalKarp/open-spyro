@@ -121,6 +121,25 @@ TEST(warp) {
   CHECK_INT(config_parse_warp("-5:21", &frame, &level), 1);
 }
 
+TEST(spyro_state) {
+  int frame, state;
+
+  CHECK_INT(config_parse_spyro_state("600:44", &frame, &state), 0);
+  CHECK_INT(frame, 600);
+  CHECK_INT(state, 44);
+  CHECK_INT(config_parse_spyro_state("700:supercharge", &frame, &state), 0);
+  CHECK_INT(frame, 700);
+  CHECK_INT(state, 44);
+  CHECK_INT(config_parse_spyro_state("1:IDLE", &frame, &state), 0);
+  CHECK_INT(state, 0);
+  CHECK_INT(config_parse_spyro_state("600", &frame, &state), 1);
+  CHECK_INT(config_parse_spyro_state("600:", &frame, &state), 1);
+  CHECK_INT(config_parse_spyro_state("0:44", &frame, &state), 1);
+  CHECK_INT(config_parse_spyro_state("600:45", &frame, &state), 1);
+  CHECK_INT(config_parse_spyro_state("600:-1", &frame, &state), 1);
+  CHECK_INT(config_parse_spyro_state("600:SUPER", &frame, &state), 1);
+}
+
 TEST(takes_value) {
   CHECK(config_takes_value("--disc"));
   CHECK(config_takes_value("--set"));
@@ -128,6 +147,7 @@ TEST(takes_value) {
   CHECK(config_takes_value("--capture"));
   CHECK(config_takes_value("--resolution-scale"));
   CHECK(config_takes_value("--aspect"));
+  CHECK(config_takes_value("--fps"));
   CHECK(!config_takes_value("--fast"));
   CHECK(!config_takes_value("--stub"));
   CHECK(!config_takes_value("--config")); /* scanned on its own */
@@ -386,6 +406,27 @@ TEST(set_number_range) {
   CHECK(s.stick[0].curve == 1.0);
   CHECK(s.camera_speed == 1.0);
   CHECK(s.camera_boost == 1.0);
+}
+
+TEST(fps_and_interpolate) {
+  NativeSettings s = fresh();
+
+  CHECK_INT(s.fps, 60);
+  CHECK_INT(s.interpolate, 1);
+  CHECK_INT(config_set(&s, "--fps", "video.fps", "120"), 0);
+  CHECK_INT(s.fps, 120);
+  CHECK_INT(config_set(&s, "--fps", "video.fps", "auto"), 0);
+  CHECK_INT(s.fps, 0);
+  log_capture();
+  CHECK(config_set(&s, "--fps", "video.fps", "10") != 0);
+  CHECK(strstr(log_text(), "video.fps must be \"auto\" or a whole number "
+                           "from 20 to 500") != NULL);
+  CHECK(config_set(&s, "--fps", "video.fps", "59.94") != 0);
+  CHECK_INT(config_load_string(&s, "x.toml",
+                               "[video]\nfps = 144\ninterpolate = false\n"),
+            0);
+  CHECK_INT(s.fps, 144);
+  CHECK_INT(s.interpolate, 0);
 }
 
 TEST(resolution_scale) {
