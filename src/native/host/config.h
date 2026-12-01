@@ -47,6 +47,14 @@ typedef struct NativeSettings {
   /* video.hud: 0 "center" (the original's 4:3 layout), 1 "edges" (the side
      counters at a widened view's edges). */
   int hud_edges;
+  /* video.fps: frames presented per second, CONFIG_FPS_MIN..MAX, or 0
+     ("auto") for the display's refresh rate. The game itself runs at 30
+     (its 59.94 Hz vblanks, two a frame) whatever this is. */
+  int fps;
+  /* video.interpolate: above 30 fps, show gameplay frames drawn between the
+     game's own (camera, Spyro and actors part of the way along) instead of
+     showing each of its frames again. */
+  int interpolate;
   /* The config file that set disc, if one did (for its error message). */
   const char *disc_file;
 } NativeSettings;
@@ -65,6 +73,8 @@ enum { CONFIG_MAX_FILES = 8 };
       .keyboard = KEYMAP_DEFAULT,                                              \
       .resolution_scale = 1,                                                   \
       .aspect = 4.0 / 3.0,                                                     \
+      .fps = 60,                                                               \
+      .interpolate = 1,                                                        \
   }
 
 /* Where parse problems and config warnings go; stderr unless changed. */
@@ -89,10 +99,19 @@ int config_level_valid(int level);
 /* --warp N:LEVEL; nonzero if the form is wrong or N is not positive. */
 int config_parse_warp(const char *arg, int *frame, int *level);
 
+/* --spyro-state N:STATE; STATE is a SpyroState number (0..44) or its name
+   without SPYRO_ST_ (any case, e.g. supercharge). Nonzero if the form is
+   wrong, N is not positive or STATE is unknown. */
+int config_parse_spyro_state(const char *arg, int *frame, int *state);
+
 /* The lines of the picture PsyZ's native mode shows: the game draws rows
    8..232 of its 240 (DRAW_Y, DRAW_H) and leaves the rest black, hidden by a
    TV's overscan, so the canvas crops them. */
 #define CONFIG_VIEW_LINES 224
+
+/* video.fps's range. */
+#define CONFIG_FPS_MIN 20
+#define CONFIG_FPS_MAX 500
 
 /* video.aspect's range: the original 4:3, up to 8:3 (the widest canvas PsyZ
    can draw is 1024 game pixels, a little wider still). */

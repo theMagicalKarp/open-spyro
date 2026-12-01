@@ -176,6 +176,7 @@ A few common settings also have short flags:
 | `--log-level LEVEL`    | `debug.log_level`        |
 | `--resolution-scale N` | `video.resolution_scale` |
 | `--aspect W:H`         | `video.aspect`           |
+| `--fps N`              | `video.fps`              |
 
 ### Settings reference
 
@@ -194,6 +195,8 @@ comment. In brief:
 | `video.resolution_scale`         | `1`          | 1 to 8, or `"auto"` to match the window                      |
 | `video.aspect`                   | `"4:3"`      | `"16:9"`, `"21:9"`, any `"W:H"` up to 8:3, or `"auto"`       |
 | `video.hud`                      | `"center"`   | `"edges"` moves the HUD counters to the sides of a wide view |
+| `video.fps`                      | `60`         | Frames shown per second, 20 to 500, or `"auto"` (the display's) |
+| `video.interpolate`              | `true`       | Above 30 fps, draw gameplay frames between the game's own    |
 | `debug.fast`                     | `false`      | Run as fast as possible, without the 59.94 Hz frame limiter  |
 | `debug.log_level`                | `"info"`     | `"debug"`, `"info"`, `"warn"` or `"error"`                   |
 | `debug.overlay`                  | `false`      | Start with the diagnostics overlay showing                   |
@@ -293,6 +296,45 @@ Things to know:
 Comparing runs with and without it is a quick way to spot anything that is still
 culled too early.
 
+### Frame rate
+
+The game itself always runs at 30 frames a second: it simulates and draws a
+frame every two of the PS1's 59.94 Hz vblanks, and its timing, physics and
+animation all count in those frames. `video.fps` sets how many frames a
+second are shown, independently of that:
+
+- **`30`** shows each of the game's frames once.
+- **`60`, `120`, `144`, ...** (anything from 20 to 500) show frames more
+  often. With `video.interpolate` on (the default), the extra frames are
+  drawn between the game's last two: the camera, Spyro, every actor, their
+  animations, the particles, the flame breath, motion trails, item glints,
+  world sparkles, the HUD, the world's animated geometry and colours
+  (water, lava, moving level geometry) and screen fades are moved part of
+  the way from one frame to the next. This covers gameplay, the title
+  screen's fly-by and story intro, level loads and arrivals, cutscenes,
+  dragon rescues, the pause menu, inventory, save menu and flight results,
+  the game-over screen, the credits and the "returning home" screen. With
+  it off, each game frame is shown again, which looks the same as 30.
+- **`"auto"`** follows the refresh rate of the display the window is on.
+
+Interpolated frames are drawn from the game's own state and never change
+it: a run plays out the same at any `video.fps`. While interpolating, each
+of the game's frames is shown as soon as it is drawn, a frame sooner than
+the PS1 showed it, so the in-between frames add no delay.
+
+Some things still step at the game's rate: animated and scrolling world
+textures (whole frames and whole texels: there is nothing between them to
+draw), the HUD's egg icons (a flipbook), the death fade and the menu
+transition (both draw into video memory each frame). A position that jumps
+further in one game frame than anything moves (a respawn, a camera cut) is
+not blended either.
+
+A frame rate above the display's is lowered to it (on a 120 Hz display,
+144 fps presents 120): the extra frames would never be seen, and waiting on
+the display for them made the game's own frames late. `--fast` runs keep
+the rate asked for. When the rate matches the display's, frames are paced
+by its vsync.
+
 ## Scripted and headless runs
 
 The native build can play itself with pre-scripted input and take screenshots,
@@ -306,8 +348,10 @@ which is how most testing is done.
 | `--shot N`                 | Also save one at VSync N, as `out-N.bmp`                                                               |
 | `--capture out.bmp`        | Save the displayed frame at its scaled size, instead of or as well as VRAM                             |
 | `--warp N:LEVEL`           | Load level id LEVEL at VSync N, as the developer level select did                                      |
-| `--fast`                   | No frame limiter; time advances one frame per VSync, so runs are repeatable                            |
+| `--spyro-state N:STATE`    | Change Spyro's state once at VSync N, as the game's own transitions do (a `SpyroState` number or name without `SPYRO_ST_`, e.g. `supercharge`); the game takes it from there |
+| `--fast`                   | No frame limiter; time advances one frame per VSync, so runs are repeatable (at any `video.fps`)       |
 | `--wav out.wav`            | Also record the audio to a file                                                                        |
+| `--dump-presents N:COUNT`  | Save the COUNT frames presented from VSync N next to `--capture` (`out-N-p0.bmp`, ...), with how evenly they moved |
 
 These flags apply to one run only and have no config-file equivalent.
 
@@ -353,8 +397,24 @@ Tips for writing scripts:
 | `make native`                              | Build `build/native/spyro` and the gate tool                                             |
 | `make native-run`                          | Run with `spyro.toml`; extra flags in `NATIVE_ARGS`                                      |
 | `make native-test`                         | Run the host unit tests (needs only a C compiler and cmake)                              |
+| `make native-regress`                      | Scripted runs into crashes fixed earlier ([below](#regression-runs))                     |
 | `make native-gate SAVESTATE=...`           | Check the level loader against a DuckStation savestate ([below](#the-level-loader-gate)) |
 | `open-spyro neutral [--ref main] [--host]` | Check that a shared-code change leaves the PS1 build unchanged                           |
+
+### Regression runs
+
+`make native-regress` (`tools/native_regress.sh`) replays scripted runs into
+crashes that were fixed earlier, such as entering supercharge and quitting
+Night Flight. Each must reach its last VSync and exit 0 with interpolation
+off, then at 120 and 144 fps. If a case fails with interpolation off, the
+script itself has gone stale rather than the game. The runs need the disc
+(`DISC=...`, or `disc` in `spyro.toml`), so they don't run in CI.
+`CASE=night` runs only the matching cases, and the logs are in
+`build/native-regress/`.
+
+To add a case, script the run with `--press`, `--warp` or `--spyro-state` and
+`debug.start.level`. Check that it crashes with the fix reverted before adding
+it to the `CASES` list.
 
 ### Unit tests
 
@@ -605,6 +665,89 @@ rounded to a multiple of 8 game pixels.
 - Pause backdrops are captured squeezed into 512 pixels and stretched back over
   the view (`NativeMenuBackdrop` and `NativeStretchBackdrop`).
 
+### Frame rate and interpolation
+
+`src/native/host/present.c` keeps the game's clock and the display's apart.
+`VSync(-1)` counts 59.94 Hz vblanks of wall time (or blocking VSyncs under
+`--fast`), and a blocking `VSync` waits for the next one, as on the PS1.
+Frames are presented `video.fps` times a second through `Psyz_VideoPresent`,
+which `patches/psyz/0002-video-present-rate.patch` adds. Without
+interpolation they run on a clock of their own (`pacer.c`): each blocking
+`VSync` presents the frames due before the vblank it waits for.
+
+While interpolating, the game's frame loop presents instead
+(`src/main/boot/main.c`, `include/native_interp.h`,
+`src/native/game/render/interp.c`); a blocking `VSync` then only waits, and
+presents on its own only when the game has not for 4 vblanks (a load, a boot
+screen). After each update, `NativeDrawIntermediateFrames`:
+
+1. captures what moves (camera, Spyro's place, matrices, two animation
+   layers and tint, the flame anchor and its puffs' ages, the actor pool,
+   the emit list, the motion trails, the world sparkles, the HUD's icons,
+   the world chunk animations' steps, the screen fade, the credits' glyphs,
+   the inventory's page slide, Spyro's drop shadow, the dragon rescue's
+   flash, aura star and timers, and the level-entry gem tally);
+2. saves main RAM, the scratchpad and the GTE;
+3. for each present slot that still leaves time to draw the real frame
+   before its deadline (2 vblanks after the last frame's, or the next vblank
+   for the story intro and game-over screen, which draw a frame per vblank):
+   blends the captured values back toward the previous frame's, at the
+   slot's time between the two frames, runs `GamestateDraw` (its `VSync`s
+   return at once: `Shim_VSync`), restores the saved state, and presents
+   the buffer it drew into: the one the last `PutDrawEnv` set
+   (`Shim_PutDrawEnv`), since the pause menu, inventory and flight results
+   draw into the previous frame's buffer rather than the active one's.
+
+Each vblank that passes while the in-between frames are drawn is still
+taken with a blocking `VSync`, between frames, as the frame's pacing loop
+would have taken it; those that passed while a frame was drawing (up to a
+game frame's two) are taken without waiting (`present.c`), as their
+interrupts would have run on a PS1. The
+VBlank callback fills one pad sample per vblank (`g_nFrameTicks`, which
+Spyro's movement steps through), and the pad reads and audio run per
+`VSync`, so a game frame must get its vblanks. The schedule also counts the
+present itself, which can wait on the display's refresh.
+
+Then the real `GamestateDraw` runs on exactly the state it would have had,
+and `NativePresentFrame` shows its buffer at once. The PS1 shows each frame
+one frame after drawing it (each frame record displays the other's buffer);
+showing it at once keeps the frames in order, and the in-between frames show
+the motion from the previous frame to this one.
+
+The renderers do most of the work: actors and Spyro already draw a blend of
+two animation frames by a progress counter, so stepping that counter between
+two game frames animates smoothly. The world's keyframed geometry and
+colours work the same way: each chunk animation step is a blend of two
+keyframes by a weight that `RenderWorldChunks` applies, so an in-between
+frame rewrites the current step to the weight between the last two steps
+and marks it due on its chunk. The flame breath's puffs walk fixed arc
+paths by age; an in-between frame sets each age back and rewrites the
+puff's path entries (its own row) to the blend between the two ages'. What
+the draw itself advances a step per frame (the letterbox bars, the portal
+skies' spin, the portal flight's sky tilt, the item glints' life and spin)
+is set back so its step lands
+part of the way. A draw that reads a table at a whole timer (the dragon rescue's statue
+light-up scale) asks `interp.c` for the value between the two frames'
+timers (`NativeRescueScaleCurve`, as `NativeHudGemWaveIndex` does for the
+all-gems text wave). An animation that restarted or was retargeted (no frame
+step leads from the last frame's pair to this one's) cross-fades from the
+frame it showed to the new one. The animation-phase and keyframe arithmetic
+is in `src/native/wasm/interp_math.c`, unit-tested. Values that change
+discontinuously (a reused actor slot, a teleport, a camera cut, a restarted
+chunk animation) are not blended. A camera cut is a move further than
+`CAM_CUT_DIST`, or a jump to a shot out of a still camera (more than 4x the
+last frame's move and over 0x200; the fastest camera in play, on flight
+levels, moves under 0x160 a frame, steadily).
+Under `--fast` a fixed number of in-between frames are drawn per game frame
+(3 at 120 fps, 1 for a one-vblank frame), so runs repeat.
+
+An in-between frame costs about 2 ms (at 4x and 21:9 on an M-series Mac),
+most of it the extra draw. Scripted `--fast` runs through Artisans, the pause
+menu and inventory, the save menu, Dry Canyon, Sunny Flight and its results,
+Metalhead, Dream Weavers, Gnasty Gnorc, the story intro, the game-over
+screen and the credits draw the same game frames at 60 and 120 fps as with
+interpolation off.
+
 ### Function signatures must match exactly
 
 On the PS1, calling a function with the wrong number or type of arguments
@@ -636,3 +779,5 @@ strips function names.
   memory-card check, file creation and save list have been tested.
 - Cutscenes can show characters cut off in the extra widescreen area.
 - Geometry still snaps to the PS1 pixel grid at higher resolutions.
+- Above 30 fps, world texture animations and the menu transition still move
+  at 30 fps ([Frame rate](#frame-rate)).

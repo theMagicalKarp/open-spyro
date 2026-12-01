@@ -151,6 +151,30 @@ void Shim_SetDrawMode(void *p, int dfe, int dtd, int tpage, RECT *tw) {
   w[2] = get_tw(tw);
 }
 
+/* An in-between frame (include/native_interp.h) is drawn between an update
+   and its real draw. It must not wait, nor run what a VSync runs (the
+   kernel's timers, the pad callback), which belong to the real frame: its
+   frame-end pacing reads a count past any anchor and ends at once. */
+extern int g_nNativeInterpDrawing;
+#define INTERP_VSYNC_COUNT 0x3FFFFFFF
+
+int Shim_VSync(int mode) {
+  if (g_nNativeInterpDrawing) {
+    return mode < 0 ? INTERP_VSYNC_COUNT : 0;
+  }
+  return VSync(mode);
+}
+
+/* The drawing environment last put: the buffer the GPU draws into, which a
+   draw that leaves it set (the pause menu's, after its first frame) keeps
+   from frame to frame, whichever frame record is active. */
+void *g_pNativeDrawEnv;
+
+void *Shim_PutDrawEnv(void *env) {
+  g_pNativeDrawEnv = env;
+  return PutDrawEnv((DRAWENV *)env);
+}
+
 /* ---- libgte -----------------------------------------------------------------
  */
 

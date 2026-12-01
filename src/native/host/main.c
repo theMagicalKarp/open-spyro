@@ -2,8 +2,10 @@
  *
  *   spyro --disc game.cue [--frames N] [--screenshot out.bmp]
  *         [--capture out.bmp] [--shot N]... [--resolution-scale N] [--aspect A]
- *         [--press N:BUTTONS[:HOLD]]... [--warp N:LEVEL]... [--fast]
+ *         [--press N:BUTTONS[:HOLD]]... [--warp N:LEVEL]...
+ *         [--spyro-state N:STATE]... [--fast]
  *         [--wav out.wav] [--memcard card.mcd] [--memcard2 card.mcd]
+ *         [--dump-presents N:COUNT]
  *         [--log-level debug|info|warn|error]
  *   spyro --stub [--frames N] [--screenshot out.bmp]
  *
@@ -24,8 +26,16 @@
  * names joined by '+', e.g. start, cross+up) for HOLD VSyncs (default 4) from
  * VSync N, on top of the keyboard / gamepad. --warp starts a load of level id
  * LEVEL (10 = Artisans, 11 = Stone Hill, ...) at VSync N, or as soon as
- * gameplay resumes after it. --fast runs without the 59.94 Hz frame limiter.
+ * gameplay resumes after it. --spyro-state changes Spyro's state (a
+ * SpyroState number or name, e.g. supercharge) once at VSync N, or as soon as
+ * gameplay resumes, as the game's own transitions do; the game takes it from
+ * there. --fast runs without the 59.94 Hz frame limiter.
  * --wav writes the sound output to a WAV file as well.
+ * --dump-presents N:COUNT writes the COUNT frames presented from VSync N on
+ * next to the --capture path (out-N-p0.bmp, ...), each with how far it moved
+ * on from the one before (the mean pixel difference), and at the end how
+ * evenly they moved: even motion has the same difference every present, a
+ * 30 Hz picture shown at 120 Hz one in four.
  * --memcard / --memcard2 insert a raw 128 KiB card image (.mcd, created on
  * the first save) in port A / B; port A defaults to card1.mcd in the user's
  * data directory, "none" leaves the port empty. --log-level takes the word
@@ -103,6 +113,10 @@ static struct {
   int frame, level;
 } warps[MAX_SCRIPT];
 static int n_warps;
+static struct {
+  int frame, state;
+} spyro_states[MAX_SCRIPT];
+static int n_spyro_states;
 static NativeSettings cfg = NATIVE_SETTINGS_DEFAULT;
 /* debug.start.level: from boot until the level is in play (1 until the
    title hands off, 2 while the level loads) the run is --fast and nothing is
@@ -114,6 +128,12 @@ static int skipping_intro;
 enum { SKIP_INTRO_MAX_VSYNCS = 60 * 60 };
 static int vsync_offset;
 static char default_card[1024];
+/* --dump-presents: from VSync dump_from, dump_count presents. */
+static int dump_from, dump_count, dump_done;
+static unsigned char *dump_prev;
+static int dump_prev_w, dump_prev_h;
+static double dump_sum, dump_sum_sq;
+static int dump_diffs;
 
 /* --- import-module context accessors (wasm2c calls these at instantiate) ---
  */
@@ -431,6 +451,15 @@ int native_frame_hook(void) {
       warps[i].frame = 0;
     }
   }
+  for (int i = 0; i < n_spyro_states; i++) {
+    if (spyro_states[i].frame != 0 && frames_run >= spyro_states[i].frame &&
+        w2c_spyro_native_spyro_state(&instance, (u32)spyro_states[i].state) !=
+            0) {
+      printf("native: Spyro state %d at VSync %d\n", spyro_states[i].state,
+             frames_run);
+      spyro_states[i].frame = 0;
+    }
+  }
   if (skipping_intro == 1 &&
       w2c_spyro_native_start_level(&instance, (u32)cfg.start_level) != 0) {
     printf("native: start level %d at VSync %d\n", cfg.start_level, frames_run);
@@ -533,7 +562,67 @@ static void write_capture(const char *path) {
   free(rgb);
 }
 
+/* The mean absolute difference of two RGB frames' channels, 0..255. */
+static double frame_diff(const unsigned char *a, const unsigned char *b,
+                         size_t n) {
+  unsigned long long sum = 0;
+
+  for (size_t i = 0; i < n; i++) {
+    sum += (unsigned)abs(a[i] - b[i]);
+  }
+  return n ? (double)sum / (double)n : 0;
+}
+
+void native_present_dump(void) {
+  char base[1024], path[1024];
+  unsigned char *rgb;
+  int w, h;
+
+  if (dump_count == 0 || frames_run < dump_from || dump_done >= dump_count) {
+    return;
+  }
+  rgb = Psyz_VideoAllocCapturedFrame(&w, &h);
+  if (rgb == NULL) {
+    fprintf(stderr, "native: cannot capture present %d\n", dump_done);
+    dump_count = 0;
+    return;
+  }
+  script_shot_path(base, sizeof(base), capture_path, dump_from);
+  snprintf(path, sizeof(path), "%.*s-p%d.bmp", (int)strlen(base) - 4, base,
+           dump_done);
+  write_bmp(path, w, h, rgb);
+  if (dump_prev != NULL && dump_prev_w == w && dump_prev_h == h) {
+    double d = frame_diff(dump_prev, rgb, (size_t)w * h * 3);
+
+    printf("native: present %d at VSync %d: diff %.3f\n", dump_done, frames_run,
+           d);
+    dump_sum += d;
+    dump_sum_sq += d * d;
+    dump_diffs++;
+  }
+  free(dump_prev);
+  dump_prev = rgb;
+  dump_prev_w = w;
+  dump_prev_h = h;
+  dump_done++;
+}
+
+/* How evenly the dumped presents moved: the spread of their differences
+   relative to their mean (0 when every present moved as far). */
+static void dump_summary(void) {
+  double mean, var;
+
+  if (dump_diffs == 0) {
+    return;
+  }
+  mean = dump_sum / dump_diffs;
+  var = dump_sum_sq / dump_diffs - mean * mean;
+  printf("native: %d presents: mean diff %.3f, unevenness %.3f\n", dump_diffs,
+         mean, mean > 0 ? sqrt(var > 0 ? var : 0) / mean : 0);
+}
+
 _Noreturn void native_quit(int code) {
+  dump_summary();
   if (screenshot_path != NULL) {
     write_screenshot(screenshot_path);
   }
@@ -691,9 +780,12 @@ static void usage(void) {
   fprintf(stderr, "usage: spyro [--disc game.cue | --stub] [--frames N] "
                   "[--screenshot out.bmp] [--capture out.bmp] [--shot N]... "
                   "[--resolution-scale N] [--aspect 4:3|16:9|21:9|W:H|auto] "
+                  "[--fps N|auto] "
                   "[--press N:BUTTONS[:HOLD]]... [--warp N:LEVEL]... "
+                  "[--spyro-state N:STATE]... "
                   "[--fast] [--wav out.wav] [--memcard card.mcd] "
                   "[--memcard2 card.mcd] [--log-level debug|info|warn|error] "
+                  "[--dump-presents N:COUNT] "
                   "[--set KEY=VALUE]... "
                   "[[--config file.toml]... | --no-config]\n"
                   "(--disc is needed unless a config file sets disc)\n");
@@ -771,6 +863,8 @@ int main(int argc, char **argv) {
       set_from_flag("--resolution-scale", "video.resolution_scale", argv[++i]);
     } else if (strcmp(argv[i], "--aspect") == 0 && i + 1 < argc) {
       set_from_flag("--aspect", "video.aspect", argv[++i]);
+    } else if (strcmp(argv[i], "--fps") == 0 && i + 1 < argc) {
+      set_from_flag("--fps", "video.fps", argv[++i]);
     } else if (strcmp(argv[i], "--shot") == 0 && i + 1 < argc &&
                n_shots < MAX_SCRIPT) {
       shot_frames[n_shots++] = atoi(argv[++i]);
@@ -794,6 +888,19 @@ int main(int argc, char **argv) {
         usage();
       }
       n_warps++;
+    } else if (strcmp(argv[i], "--spyro-state") == 0 && i + 1 < argc &&
+               n_spyro_states < MAX_SCRIPT) {
+      if (config_parse_spyro_state(argv[++i],
+                                   &spyro_states[n_spyro_states].frame,
+                                   &spyro_states[n_spyro_states].state) != 0) {
+        usage();
+      }
+      n_spyro_states++;
+    } else if (strcmp(argv[i], "--dump-presents") == 0 && i + 1 < argc) {
+      if (config_parse_warp(argv[++i], &dump_from, &dump_count) != 0 ||
+          dump_count <= 0) {
+        usage();
+      }
     } else if (strcmp(argv[i], "--fast") == 0) {
       set_from_flag("--fast", "debug.fast", "true");
     } else if (strcmp(argv[i], "--memcard") == 0 && i + 1 < argc) {
@@ -813,7 +920,8 @@ int main(int argc, char **argv) {
   }
 
   if ((!run_stub && cfg.disc == NULL) ||
-      (n_shots > 0 && screenshot_path == NULL && capture_path == NULL)) {
+      (n_shots > 0 && screenshot_path == NULL && capture_path == NULL) ||
+      (dump_count > 0 && capture_path == NULL)) {
     usage();
   }
   if (!run_stub) {
@@ -865,6 +973,7 @@ int main(int argc, char **argv) {
     set_video_request(
         cfg.aspect == 0 ? 320 : config_aspect_request_width(cfg.aspect));
   }
+  native_present_init(cfg.fps, cfg.interpolate);
   wasm2c_spyro_instantiate(&instance, NULL, &env, &host);
   w2c_spyro_0x5F_wasm_apply_data_relocs(&instance);
   w2c_spyro_0x5F_wasm_call_ctors(&instance);

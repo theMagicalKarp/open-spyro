@@ -77,10 +77,12 @@ add_executable(native_tests
     ${HOST}/diag_stats.c
     ${HOST}/host_io.c
     ${HOST}/keymap.c
+    ${HOST}/pacer.c
     ${HOST}/script.c
     ${HOST}/stick.c
     ${HOST}/audio_format.c
     ${WASM}/shim_helpers.c
+    ${WASM}/interp_math.c
     ${HANDASM}/runtime.c
     ${psx_memory_sources}
     ${handasm_leaves}

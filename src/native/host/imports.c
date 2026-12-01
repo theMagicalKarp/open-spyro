@@ -140,36 +140,33 @@ u32 w2c_env_Draw_PushPrim(struct w2c_env *e, u32 packets, u32 max_len) {
  */
 
 u32 w2c_env_Psyz_VideoVSync(struct w2c_env *e, u32 mode) {
+  u64 start;
+  u32 lines;
+  int n;
+
   (void)e;
-  /* Only a blocking VSync is a frame: VSync(-1) / VSync(1) just read the
-     counter. */
-  if ((int)mode != -1 && mode != 1) {
+  /* Only a blocking VSync is a frame: VSync(-1) reads the vblank count,
+     VSync(1) the lines since the last blocking VSync. VSync(N > 1) waits N
+     vblanks. A blocking VSync returns the lines it waited from. */
+  if ((int)mode < 0) {
+    return native_vsync_count();
+  }
+  lines = native_vsync_lines();
+  if (mode == 1) {
+    return lines;
+  }
+  for (n = mode > 1 ? (int)mode : 1; n > 0; n--) {
     if (native_frame_hook() != 0) {
       native_quit(0);
     }
     native_audio_vsync();
-  }
-  if ((int)mode == -1) {
-    return native_fast() ? (u32)native_frames_run()
-                         : (u32)(Psyz_VideoVSync(-1) + native_vsync_offset());
-  }
-  if (mode != 1) {
-    u64 start;
-    u32 ret;
-
-    if (native_hiding_frames()) {
-      /* Still presented, so PsyZ submits the frame's GPU work and polls
-         events, but with the display off it shows black (the game's own GP1
-         display writes can turn it back on, so it is forced off each time). */
-      Draw_DisplayEnable(0);
-      return (u32)Psyz_VideoVSync((int)mode);
-    }
     start = SDL_GetTicksNS();
-    ret = (u32)Psyz_VideoVSync((int)mode);
-    diag_vsync(start, SDL_GetTicksNS());
-    return ret;
+    native_present_vsync();
+    if (!native_hiding_frames()) {
+      diag_vsync(start, SDL_GetTicksNS());
+    }
   }
-  return (u32)Psyz_VideoVSync((int)mode);
+  return lines;
 }
 void w2c_env_Psyz_PadsPoll(struct w2c_env *e) {
   (void)e;
