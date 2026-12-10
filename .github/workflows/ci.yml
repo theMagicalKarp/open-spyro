@@ -151,9 +151,10 @@ jobs:
           INDIGO_REF: v0.0.2
         run: bash tools/indigo_discs.sh
 
-      # Logs and captures only (the discs are the release's).
-      - name: Upload scenario output
-        if: failure()
+      # Each scenario's final frame and log, pass or fail (not the discs, which
+      # are the release's).
+      - name: Upload scenario screenshots
+        if: always()
         uses: actions/upload-artifact@v7.0.1
         with:
           name: indigo-scenarios-${{ matrix.host }}
