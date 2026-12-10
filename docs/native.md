@@ -536,6 +536,9 @@ build/native/spyro --disc ground/synthetic.cue \
 default `v0.0.2`) and plays every scenario headless, each straight into its
 `scenario.json` level. A scenario passes when its level is in play and the run
 ends cleanly. The scenarios' own assertions live in indigo (`indigo check`).
+`make indigo-play SCENARIO=<name>` opens one of those scenarios in a window to
+play, straight into its level (same `INDIGO_REF` / `INDIGO_DISCS`; `NATIVE_ARGS`
+passes extra options).
 
 ### The PS1 SDK
 

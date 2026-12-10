@@ -117,8 +117,14 @@ project that builds **blank scenario discs** from its own original _(CC0)_
 assets, with no game code or copyrighted data on them. The native executable
 carries the game's code, so these discs boot straight into a level without the
 original disc. CI plays every scenario of a pinned indigo release on each
-platform, and `make indigo` does the same locally _(see
-[Blank discs](docs/native.md#blank-discs))_.
+platform, and `make indigo` does the same locally. To play one yourself:
+
+```sh
+make indigo-play SCENARIO=ground   # downloads the release (INDIGO_REF, default v0.0.2) if needed
+```
+
+An unknown `SCENARIO` lists the names that release has. _(See
+[Blank discs](docs/native.md#blank-discs).)_
 
 ### Native build
 

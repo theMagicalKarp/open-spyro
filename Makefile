@@ -18,7 +18,7 @@ CLANG_FORMAT := $(UVRUN) -- clang-format
 CFMT_SRC     := $(shell find src include native -name '*.[ch]' -o -name '*.cpp')
 CFMT_WIP     := $(shell find src -name '*.c.wip')
 
-.PHONY: help setup setup-iso docker shell verify-toolchain extract split build verify check wad iso progress lint lint-py lint-c fmt fmt-py fmt-c clean native native-run native-gate native-test psyz-test compdb indigo
+.PHONY: help setup setup-iso docker shell verify-toolchain extract split build verify check wad iso progress lint lint-py lint-c fmt fmt-py fmt-c clean native native-run native-gate indigo-play native-test psyz-test compdb indigo
 
 help: ## Print this help (default target)
 	@echo "open-spyro — make targets:"
@@ -42,6 +42,8 @@ help: ## Print this help (default target)
 	@echo ""
 	@echo "  native       Build the native executable: macOS arm64, Linux arm64/x86_64 (build/native/spyro; needs tools/native_setup.sh)"
 	@echo "  native-run   Run it with spyro.toml (NATIVE_ARGS=\"--frames 300 --screenshot out.bmp\" to pass options)"
+	@echo "  indigo       Play every indigo scenario disc headless, pass/fail (INDIGO_REF=v0.0.2)"
+	@echo "  indigo-play  Play one indigo scenario disc in a window (SCENARIO=name)"
 	@echo "  native-test  Build + run the native host unit tests (build/native-test; needs only a C compiler + cmake)"
 	@echo "  psyz-test    Run PsyZ's own test suite with patches/psyz applied (build/psyz-test)"
 	@echo "  compdb       Write compile_commands.json (all C: game, overlays, native) for clangd / editors"
@@ -151,6 +153,10 @@ native-run: native ## Run the native executable with spyro.toml
 
 indigo: native ## Play an indigo release's blank scenario discs in this build (INDIGO_REF=v0.0.2, or INDIGO_DISCS=dir)
 	SPYRO=$(NATIVE_BUILD)/spyro bash tools/indigo_discs.sh $(INDIGO_DISCS)
+
+indigo-play: native ## Play one indigo scenario disc in a window (SCENARIO=name; INDIGO_REF / INDIGO_DISCS as for indigo)
+	@test -n "$(SCENARIO)" || { echo "indigo-play: set SCENARIO=<name> (e.g. make indigo-play SCENARIO=ground)"; exit 2; }
+	SPYRO=$(NATIVE_BUILD)/spyro SPYRO_ARGS="$(NATIVE_ARGS)" bash tools/indigo_discs.sh --play "$(SCENARIO)" $(INDIGO_DISCS)
 
 native-test: ## Build + run the native host unit tests (native/tests; no wasm toolchain needed)
 	@test -f external/tomlc17/src/tomlc17.c || git submodule update --init external/tomlc17
