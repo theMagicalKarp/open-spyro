@@ -8,7 +8,10 @@
  * under PsyZ's pull model.
  *
  * With --fast nothing reaches the device; the SPU advances by one vblank's
- * worth of samples per VSync, keeping it in step with game time.
+ * worth of samples per VSync, keeping it in step with game time. So it does
+ * under debug.deterministic, whose samples still reach the device (which may
+ * then run short of them; past AUDIO_DETERMINISTIC_MAX queued, or while the
+ * device is paused, they are dropped).
  *
  * --wav also writes everything the SPU produced to a WAV file (headless
  * checks; with --fast it is the game's audio at game speed). */
@@ -23,6 +26,7 @@
 enum {
   AUDIO_LEAD = 2048, /* ~46 ms queued ahead of the device */
   AUDIO_PULL_MAX = 2048,
+  AUDIO_DETERMINISTIC_MAX = 4 * AUDIO_LEAD, /* queue cap under deterministic */
 };
 
 static SDL_AudioStream *stream;
@@ -100,6 +104,16 @@ void native_audio_vsync(void) {
   }
   if (stream == NULL && !audio_failed) {
     audio_open();
+  }
+  if (native_deterministic()) {
+    /* Drop samples the device is not taking (paused, or running slow of
+       the frame limiter) so the stream's latency stays bounded. */
+    int discard = stream == NULL || SDL_AudioStreamDevicePaused(stream) ||
+                  SDL_GetAudioStreamQueued(stream) / AUDIO_FRAME_BYTES >=
+                      AUDIO_DETERMINISTIC_MAX;
+
+    audio_run(audio_frames_per_vsync(&vsync_carry), discard);
+    return;
   }
   if (stream == NULL || SDL_AudioStreamDevicePaused(stream)) {
     /* No device to feed: still run the SPU at real time so voices finish

@@ -45,6 +45,13 @@ echo "::group::verify (SHA mode — no disc)"
 bash tools/verify_main.sh
 echo "::endgroup::"
 
+echo "::group::native data images match the build"
+# The native binary carries main's and each overlay's data bytes, converted
+# from the same asm (open-spyro native data-image); they must equal the linked
+# EXE and overlays.
+$OPEN_SPYRO native data-image --check build
+echo "::endgroup::"
+
 echo "::group::progress report (must be 100% matched)"
 # --require-full fails the job if any game function is still linked from
 # original asm (INCLUDE_ASM) instead of matched C.

@@ -114,6 +114,26 @@ endfunction()
 wasm2c_module(spyro)
 wasm2c_module(gate)
 
+# The game's data bytes (main and overlay .rodata/.data) from the data asm,
+# built into the binary (src/native/host/data_image.h).
+file(GLOB data_asm CONFIGURE_DEPENDS
+    ${ROOT}/asm/data/*.s ${ROOT}/asm/overlays/*/data/*.s)
+file(GLOB overlay_text_asm CONFIGURE_DEPENDS
+    ${ROOT}/asm/overlays/*/text.s ${ROOT}/config/overlays/*.undefined_funcs.auto.txt)
+add_custom_command(
+    OUTPUT ${CMAKE_BINARY_DIR}/data_image.c
+    COMMAND ${UV} run --project ${ROOT}/tools/open-spyro --quiet
+            open-spyro native data-image -o ${CMAKE_BINARY_DIR}/data_image.c
+    WORKING_DIRECTORY ${ROOT}
+    DEPENDS ${data_asm} ${ROOT}/asm/text.s ${overlay_text_asm} ${overlay_syms}
+            ${ROOT}/config/symbol_addrs.txt ${ROOT}/config/undefined_syms_auto.txt
+            ${ROOT}/config/undefined_syms_manual.txt ${ROOT}/config/undefined_funcs_auto.txt
+            ${ROOT}/config/overlays.json ${ROOT}/config/wad.json
+            ${ROOT}/tools/open-spyro/src/open_spyro/data_image.py
+            ${ROOT}/tools/open-spyro/src/open_spyro/gen_syms_ld.py
+            ${ROOT}/tools/open-spyro/src/open_spyro/native.py
+    COMMENT "data-image: main + overlay data from asm")
+
 set(WASM2C_SOURCES ${WASM2C_RT}/wasm-rt-impl.c ${WASM2C_RT}/wasm-rt-mem-impl.c)
 
 # --- 2. PsyZ platform layer, native ------------------------------------------
@@ -121,10 +141,15 @@ set(WASM2C_SOURCES ${WASM2C_RT}/wasm-rt-impl.c ${WASM2C_RT}/wasm-rt-mem-impl.c)
 # rest of PsyZ's platform layer (threads, audio, card files) is replaced by
 # single-threaded wasm-side stubs (src/native/wasm/psyz_bridge.c); audio
 # output is src/native/host/audio.c.
-add_library(psyz_platform STATIC
+# patches/psyz applies here too: the platform layer is compiled natively.
+set(PSYZ_REPO ${ROOT}/external/psyz)
+include(${ROOT}/native/wasm/psyz_patches.cmake)
+set(PSYZ_PLATFORM_SOURCES
     ${PSYZ}/src/platform/sdl3_gpu.c
     ${PSYZ}/src/platform/sdl3_software.c
     ${PSYZ}/src/platform/sdl3_log.c)
+psyz_patch_sources(PSYZ_PLATFORM_SOURCES)
+add_library(psyz_platform STATIC ${PSYZ_PLATFORM_SOURCES})
 target_compile_definitions(psyz_platform PUBLIC __psyz
     PRIVATE _FILE_OFFSET_BITS=64 "PSYZ_TITLE=\"open-spyro\"")
 # PRIVATE: PsyZ's include/ shadows system headers (setjmp.h) that the wasm2c
@@ -165,10 +190,13 @@ add_executable(spyro
     ${ROOT}/src/native/host/host_io.c
     ${ROOT}/src/native/host/script.c
     ${ROOT}/src/native/host/stick.c
+    ${ROOT}/src/native/host/virtual_clock.c
+    ${ROOT}/src/native/host/state_hash.c
     ${ROOT}/src/native/host/psx_memory.c
     ${TOMLC17}/tomlc17.c
     ${CMAKE_BINARY_DIR}/spyro_w.c
     ${CMAKE_BINARY_DIR}/spyro_w_got.c
+    ${CMAKE_BINARY_DIR}/data_image.c
     ${WASM2C_SOURCES})
 target_include_directories(spyro PRIVATE
     ${CMAKE_BINARY_DIR} ${WASM2C_RT} ${ROOT}/src/native/host ${TOMLC17})

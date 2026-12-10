@@ -24,9 +24,9 @@ unsigned script_buttons(const ScriptPress *presses, int n, int frame);
    as they are. */
 void script_apply_pad(unsigned char *report, int len, unsigned buttons);
 
-/* The --shot path for VSync `frame`: the --screenshot path with its
-   extension replaced by "-<frame>.bmp". */
-void script_shot_path(char *buf, size_t size, const char *screenshot,
-                      int frame);
+/* The --shot path for VSync `frame`: `path` with its extension replaced by
+   "-<frame>" and `ext` (".bmp" for the screenshots). */
+void script_shot_path(char *buf, size_t size, const char *path, int frame,
+                      const char *ext);
 
 #endif

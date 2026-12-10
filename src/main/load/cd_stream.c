@@ -9,6 +9,7 @@
 #include "libcd.h"
 #include "main_shared.h"
 #include "match_asm.h"
+#include "native_overlay.h"
 #include "portal.h"
 #include "sky.h"
 #include "spu.h"
@@ -577,7 +578,15 @@ void TickLevelTransitionStream(int full) {
       int off = LEVEL_SPLASH_OFFSET(intro);
 
       EBB_BREAK();
+#ifdef __psyz
+      /* Nothing is in flight, so the next stage finds the drive idle. */
+      NativeReadOverlay(WAD_SLOT_LEVEL_OVERLAY(intro), dst);
+      (void)lba;
+      (void)size;
+      (void)off;
+#else
       StartCdReadAsync(lba, dst, size, off, CD_STALL_TIMEOUT_TICKS);
+#endif
     }
     g_nCdStreamState++;
   } break;

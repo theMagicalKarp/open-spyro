@@ -19,6 +19,7 @@
 #include "main_shared.h"
 #include "match_asm.h"
 #include "model.h"
+#include "native_overlay.h"
 #include "pause_menu.h"
 #include "sample_bank.h"
 #include "save_menu.h"
@@ -866,7 +867,14 @@ void BeginCreditsSequence(int reloadMeshes) {
     int size = *(volatile int *)&g_nCreditsSceneByteSize;
     int offset = *(volatile int *)&g_nCreditsSceneSectorOffset;
     int *dst = *(int *volatile *)&g_pSharedLoadBuffer;
+#ifdef __psyz
+    NativeReadOverlay(WAD_SLOT_CREDITS, dst);
+    (void)lba;
+    (void)size;
+    (void)offset;
+#else
     CdReadSyncSectors(lba, dst, size, offset, CD_STALL_TIMEOUT_TICKS);
+#endif
   }
 }
 

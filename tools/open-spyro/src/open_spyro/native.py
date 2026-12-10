@@ -11,6 +11,11 @@ nested symbols and cross-symbol pointer arithmetic then behave exactly as on PS1
 in a level, replays that level's loader steps natively on the original WAD.WAD
 blobs and compares every relocated word and published global with the PS1 RAM
 in the savestate.
+
+``determinism``: the run-twice check. Runs the native executable twice with
+the same flags under ``--deterministic --headless``, each writing a
+``--state-hash`` file (a hash of main RAM and the scratchpad per VSync), and
+reports the first VSync whose hashes differ.
 """
 
 from __future__ import annotations
@@ -324,3 +329,44 @@ def compdb(databases: list[Path], output: Path) -> int:
     ]
     output.write_text(json.dumps(entries, indent=2) + "\n")
     return len(entries)
+
+
+# ---- determinism ------------------------------------------------------------
+
+
+def first_state_divergence(a: list[str], b: list[str]) -> str | None:
+    """The first difference between two ``--state-hash`` files' lines, or None.
+
+    Each line is ``<vsync> <hash>``. A run that ended early differs at the
+    first VSync the other has and it lacks.
+    """
+    for la, lb in zip(a, b, strict=False):
+        if la != lb:
+            return f"VSync {la.split()[0]}: {la.split()[1]} != {lb.split()[1]}"
+    if len(a) != len(b):
+        longer = a if len(a) > len(b) else b
+        return f"VSync {longer[min(len(a), len(b))].split()[0]}: one run ended early"
+    return None
+
+
+def determinism(binary: Path, args: list[str], keep: Path | None = None) -> None:
+    """Run ``binary`` twice with ``args`` and compare their per-VSync state hashes."""
+    with tempfile.TemporaryDirectory() as tmp:
+        out = keep or Path(tmp)
+        out.mkdir(parents=True, exist_ok=True)
+        hashes = []
+        for run in ("a", "b"):
+            path = out / f"state-{run}.txt"
+            cmd = [str(binary), *args, "--deterministic", "--headless", "--state-hash", str(path)]
+            result = subprocess.run(cmd, capture_output=True, text=True)
+            if result.returncode != 0:
+                raise SystemExit(
+                    f"determinism: run {run} exited {result.returncode}\n{result.stderr[-2000:]}"
+                )
+            hashes.append(path.read_text().splitlines())
+        if not hashes[0]:
+            raise SystemExit("determinism: no VSyncs ran (pass --frames N)")
+        diverged = first_state_divergence(hashes[0], hashes[1])
+        if diverged:
+            raise SystemExit(f"determinism: FAIL at {diverged}")
+        print(f"determinism: PASS ({len(hashes[0])} VSyncs identical)")

@@ -14,6 +14,14 @@ and the CD read callback rely on) exists only until
 [psyz#248](https://github.com/Xeeynamo/psyz/issues/248) is resolved. Once it
 lands, bump `external/psyz` and delete the patch; if #248 is resolved
 differently, the native audio/CD path must be reworked to match.
+`0002-sdl3-gpu-drop-batch-without-device.patch` (a buffer overrun when no GPU
+device could be created) and `0003-video-headless.patch`
+(`Psyz_VideoSetHeadless`, behind `spyro --headless`) are not filed upstream
+yet.
+
+Patches apply to both halves of the native build: the wasm module's PsyZ
+core (`native/wasm/CMakeLists.txt`) and the host-compiled platform layer
+(`psyz_platform` in `native/CMakeLists.txt`).
 
 Each patch is one upstreamable change: a description (the PR text), then a
 `git diff` against the psyz repo root. A patch may add a file (a test, say),

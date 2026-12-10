@@ -95,17 +95,19 @@ TEST(script_pad_untouched_without_buttons) {
 TEST(script_shot_path_replaces_extension) {
   char buf[64];
 
-  script_shot_path(buf, sizeof(buf), "out.bmp", 120);
+  script_shot_path(buf, sizeof(buf), "out.bmp", 120, ".bmp");
   CHECK_STR(buf, "out-120.bmp");
-  script_shot_path(buf, sizeof(buf), "dir.v2/run.final.bmp", 7);
+  script_shot_path(buf, sizeof(buf), "dir.v2/run.final.bmp", 7, ".bmp");
   CHECK_STR(buf, "dir.v2/run.final-7.bmp");
-  script_shot_path(buf, sizeof(buf), "shot", 3);
+  script_shot_path(buf, sizeof(buf), "shot", 3, ".bmp");
   CHECK_STR(buf, "shot-3.bmp");
+  script_shot_path(buf, sizeof(buf), "ram.bin", 9, ".bin");
+  CHECK_STR(buf, "ram-9.bin");
 }
 
 TEST(script_shot_path_truncates) {
   char buf[8];
 
-  script_shot_path(buf, sizeof(buf), "longname.bmp", 1);
+  script_shot_path(buf, sizeof(buf), "longname.bmp", 1, ".bmp");
   CHECK_STR(buf, "longnam");
 }

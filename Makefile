@@ -18,7 +18,7 @@ CLANG_FORMAT := $(UVRUN) -- clang-format
 CFMT_SRC     := $(shell find src include native -name '*.[ch]' -o -name '*.cpp')
 CFMT_WIP     := $(shell find src -name '*.c.wip')
 
-.PHONY: help setup setup-iso docker shell verify-toolchain extract split build verify check wad iso progress lint lint-py lint-c fmt fmt-py fmt-c clean native native-run native-gate native-test psyz-test compdb
+.PHONY: help setup setup-iso docker shell verify-toolchain extract split build verify check wad iso progress lint lint-py lint-c fmt fmt-py fmt-c clean native native-run native-gate native-test psyz-test compdb indigo
 
 help: ## Print this help (default target)
 	@echo "open-spyro — make targets:"
@@ -148,6 +148,9 @@ native: ## Build the native executable (macOS arm64, Linux arm64/x86_64) (build/
 native-run: native ## Run the native executable with spyro.toml
 	@test -z "$(NATIVE_CONFIG)" -o -f "$(NATIVE_CONFIG)" || { echo "native-run: no $(NATIVE_CONFIG) (cp spyro.example.toml spyro.toml, then set its disc)"; exit 2; }
 	$(NATIVE_BUILD)/spyro $(if $(NATIVE_CONFIG),--config "$(NATIVE_CONFIG)") $(NATIVE_ARGS)
+
+indigo: native ## Play an indigo release's blank scenario discs in this build (INDIGO_REF=v0.0.2, or INDIGO_DISCS=dir)
+	SPYRO=$(NATIVE_BUILD)/spyro bash tools/indigo_discs.sh $(INDIGO_DISCS)
 
 native-test: ## Build + run the native host unit tests (native/tests; no wasm toolchain needed)
 	@test -f external/tomlc17/src/tomlc17.c || git submodule update --init external/tomlc17

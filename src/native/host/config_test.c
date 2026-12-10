@@ -347,6 +347,31 @@ TEST(start_level) {
   CHECK_INT(s.start_level, 0);
 }
 
+TEST(deterministic) {
+  NativeSettings s = fresh();
+
+  CHECK_INT(s.deterministic, 0);
+  CHECK_INT(config_set(&s, "--deterministic", "debug.deterministic", "true"),
+            0);
+  CHECK_INT(s.deterministic, 1);
+  CHECK_INT(
+      config_load_string(&s, "x.toml", "[debug]\ndeterministic = false\n"), 0);
+  CHECK_INT(s.deterministic, 0);
+}
+
+TEST(start_direct) {
+  NativeSettings s = fresh();
+
+  CHECK_INT(s.start_direct, 0);
+  CHECK_INT(config_set(&s, "--set", "debug.start.direct", "true"), 0);
+  CHECK_INT(s.start_direct, 1);
+  CHECK_INT(config_load_string(&s, "x.toml",
+                               "[debug.start]\nlevel = 10\ndirect = false\n"),
+            0);
+  CHECK_INT(s.start_direct, 0);
+  CHECK_INT(s.start_level, 10);
+}
+
 /* A rejected start_level keeps the one already set. */
 TEST(start_level_rejected_keeps_previous) {
   NativeSettings s = fresh();

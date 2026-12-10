@@ -44,4 +44,4 @@ select = ["E", "F", "I", "UP", "B"]
 ignore = ["B008"]
 
 [tool.ty.environment]
-root = ["./src"]
+root = ["./src", "./tests"]

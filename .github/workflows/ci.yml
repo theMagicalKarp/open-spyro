@@ -74,8 +74,8 @@ jobs:
           if-no-files-found: error
 
   # Native port on each supported host. Independent of build-verify,
-  # which stays the required matching gate; this only proves the native build
-  # still builds and boots. Disc-free: the stub executable runs no game data.
+  # which stays the required matching gate; this proves the native build still
+  # builds, boots, and plays indigo's blank scenario discs on every host.
   native:
     name: native (${{ matrix.host }})
     strategy:
@@ -139,6 +139,29 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then export SDL_VIDEODRIVER=offscreen; fi
           build/native/spyro --stub --frames 60 --screenshot build/native/smoke.bmp \
             --capture build/native/smoke-capture.bmp
+
+      # Regression gate: an indigo release's scenario discs, played headless in
+      # this commit's native build on every host. The discs carry only indigo's
+      # own assets (original, CC0) and no game code; the native binary carries
+      # the code and the EXE and overlay data. Bump INDIGO_REF to pick up new
+      # scenarios.
+      - name: Play indigo scenario discs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INDIGO_REF: v0.0.2
+        run: bash tools/indigo_discs.sh
+
+      # Logs and captures only (the discs are the release's).
+      - name: Upload scenario output
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: indigo-scenarios-${{ matrix.host }}
+          path: |
+            build/indigo/*/*/log.txt
+            build/indigo/*/*/capture.bmp
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload smoke screenshot
         if: always()

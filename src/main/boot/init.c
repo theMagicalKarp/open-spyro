@@ -10,6 +10,7 @@
 #include "level_id.h"
 #include "libcd.h"
 #include "main_shared.h"
+#include "native_overlay.h"
 #include "spu.h"
 
 /* 0x800122a8 — one-time GPU bring-up: reset the GPU, build both frames'
@@ -303,6 +304,15 @@ void Initialize(void) {
   SetGeomScreen(0x155);
   g_apLoadStagingBufferBlock[0] = &g_abTitlescreenOverlayEnd;
   g_pLevelDataBuffer = &g_abTitlescreenOverlayEnd;
+#ifdef __psyz
+  int NativeBootToLevel(void);
+
+  /* debug.start.direct (src/native/game/boot/direct.c): no logo, title or
+     story intro, so none of their disc data is read. */
+  if (NativeBootToLevel()) {
+    return;
+  }
+#endif
   start = VSync(-1);
   SetDispMask(0);
   fill = g_apLoadStagingBufferBlock[0];
@@ -349,8 +359,15 @@ void Initialize(void) {
     {
       int cnt3 = *(volatile int *)&g_nLevelLoadChunkSize;
       int off3 = *(volatile int *)&g_nLevelLoadByteOffset;
+#ifdef __psyz
+      NativeReadOverlay(WAD_SLOT_TITLESCREEN,
+                        *(void *volatile *)&g_pSharedLoadBuffer);
+      (void)cnt3;
+      (void)off3;
+#else
       CdReadSyncSectors(lba[0], *(void *volatile *)&g_pSharedLoadBuffer, cnt3,
                         off3, stallTicks);
+#endif
     }
     {
       int cnt4 = *(volatile int *)&g_nAssetDirBootBlockSize;

@@ -1,0 +1,123 @@
+video: Psyz_VideoSetHeadless renders without showing the window
+
+Headless runs (CI, scripted tests) used SDL_VIDEODRIVER=offscreen, but on
+macOS the offscreen video driver has no Metal view, so SDL_CreateGPUDevice
+fails and nothing is rendered: captures and VRAM dumps are empty and a game
+that waits on rendering may never progress.
+
+Psyz_VideoSetHeadless(1), called before the platform initializes, keeps the
+normal video driver and GPU device but never shows the window and never
+claims it for a swapchain (presentation is disabled, as when the claim
+fails). Rendering, Psyz_VideoAllocCapturedFrame and Psyz_VideoAllocVramDump
+work as usual. Implemented for both the SDL_GPU and OpenGL backends.
+
+diff --git a/psyz/include/psyz/video.h b/psyz/include/psyz/video.h
+index 0dd7581..e58b5af 100644
+--- a/psyz/include/psyz/video.h
++++ b/psyz/include/psyz/video.h
+@@ -292,6 +292,21 @@ int Psyz_VideoVSync(int mode);
+  */
+ int Psyz_VideoStats(PsyzVideoStats* stats);
+ 
++/**
++ * @brief Render without ever showing the window
++ *
++ * The GPU device and its (hidden) window are still created, so rendering,
++ * Psyz_VideoAllocCapturedFrame and Psyz_VideoAllocVramDump work as usual,
++ * but the window is never shown nor claimed for a swapchain. Unlike
++ * SDL_VIDEODRIVER=offscreen this works where the offscreen video driver has
++ * no GPU backend (macOS: Metal needs the Cocoa driver). Call before the
++ * platform initializes.
++ *
++ * @param enable non-zero for headless
++ * @return 0 on success, -1 if the platform is already initialized
++ */
++int Psyz_VideoSetHeadless(int enable);
++
+ /**
+  * @brief Get frame output as a byte array
+  *
+diff --git a/psyz/src/platform/sdl3_gl.c b/psyz/src/platform/sdl3_gl.c
+index 571d23f..0456eb3 100644
+--- a/psyz/src/platform/sdl3_gl.c
++++ b/psyz/src/platform/sdl3_gl.c
+@@ -1092,6 +1092,16 @@ unsigned char* Psyz_VideoAllocVramDump(int* w, int* h) {
+ 
+ unsigned Psyz_VideoGetInternalResolution(void) { return internal_res; }
+ 
++static bool headless = false;
++int Psyz_VideoSetHeadless(int enable) {
++    if (is_platform_initialized) {
++        WARNF("headless must be set before the platform initializes");
++        return -1;
++    }
++    headless = enable != 0;
++    return 0;
++}
++
+ int Psyz_VideoSetInternalResolution(unsigned multiplier) {
+     if (multiplier > PSYZ_INTERNAL_RES_MAX) {
+         WARNF("internal resolution %dx exceeds maximum value of %dx",
+@@ -1147,7 +1157,7 @@ static void ApplyDisplayPendingChanges() {
+             uniform_resolution, (float)display_size.x, (float)display_size.y);
+         BindDrawFbo();
+     }
+-    if (!is_window_visible) {
++    if (!is_window_visible && !headless) {
+         SDL_ShowWindow(sdl3_window);
+         is_window_visible = true;
+ #ifdef __APPLE__
+diff --git a/psyz/src/platform/sdl3_gpu.c b/psyz/src/platform/sdl3_gpu.c
+index 5f62323..66dfe24 100644
+--- a/psyz/src/platform/sdl3_gpu.c
++++ b/psyz/src/platform/sdl3_gpu.c
+@@ -62,6 +62,7 @@ typedef struct {
+ 
+ static SDL_GPUDevice* device = NULL;
+ static bool swapchain_ok = false;
++static bool headless = false;
+ static SDL_GPUTexture* vram_render = NULL;
+ static SDL_GPUTexture* vram_sample = NULL;
+ static SDL_GPUTexture* rgb24_texture;
+@@ -498,9 +499,13 @@ bool InitPlatform(void) {
+     }
+ 
+     // useful for offscreen rendering with SDL_VIDEODRIVER=offscreen
+-    swapchain_ok = SDL_ClaimWindowForGPUDevice(device, sdl3_window);
+-    if (!swapchain_ok) {
+-        WARNF("no swapchain, presentation disabled: %s", SDL_GetError());
++    if (headless) {
++        INFOF("headless: the window stays hidden, presentation disabled");
++    } else {
++        swapchain_ok = SDL_ClaimWindowForGPUDevice(device, sdl3_window);
++        if (!swapchain_ok) {
++            WARNF("no swapchain, presentation disabled: %s", SDL_GetError());
++        }
+     }
+ 
+     if (!CreateGpuResources()) {
+@@ -1364,6 +1369,15 @@ static void UpdateScissor() {
+ 
+ unsigned Psyz_VideoGetInternalResolution(void) { return internal_res; }
+ 
++int Psyz_VideoSetHeadless(int enable) {
++    if (is_platform_initialized) {
++        WARNF("headless must be set before the platform initializes");
++        return -1;
++    }
++    headless = enable != 0;
++    return 0;
++}
++
+ int Psyz_VideoSetInternalResolution(unsigned multiplier) {
+     if (multiplier > PSYZ_INTERNAL_RES_MAX) {
+         WARNF("internal resolution %dx exceeds maximum value of %dx",
+@@ -1395,7 +1409,7 @@ static void ApplyDisplayPendingChanges() {
+         }
+         cur_display_size = display_size;
+     }
+-    if (!is_window_visible) {
++    if (!is_window_visible && !headless) {
+         SDL_ShowWindow(sdl3_window);
+         is_window_visible = true;
+ #ifdef PLATFORM_IOS
