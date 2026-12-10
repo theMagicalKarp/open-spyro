@@ -31,8 +31,6 @@
  * --deterministic (debug.deterministic) makes game time follow the VSync
  * count instead of the wall clock and ignores the keyboard and gamepads, so
  * the same flags give the same frames on every run and machine.
- * --state-hash writes a line per VSync: its number and a hash of main RAM and
- * the scratchpad (`open-spyro native determinism` compares two runs').
  * --ram-dump writes main RAM (2 MiB, from 0x80000000) when the run ends, and
  * at each --shot VSync next to the path (out-N.bin), for tools that read game
  * state after a scripted run (indigo's `transplant`).
@@ -75,7 +73,6 @@
 #include "diag.h"
 #include "native_host.h"
 #include "script.h"
-#include "state_hash.h"
 #include "stick.h"
 #include "tomlc17.h"
 
@@ -113,7 +110,6 @@ static const char *screenshot_path;
 static const char *capture_path;
 static int run_stub;
 static int headless;
-static FILE *state_hash_file;
 static const char *ram_dump_path;
 
 enum { MAX_SCRIPT = 64 };
@@ -388,16 +384,6 @@ static void end_skip_intro(void) {
   }
 }
 
-/* --state-hash: VSync number and the hash of main RAM and the scratchpad
-   as the frame ends, one line per VSync. */
-static void write_state_hash(void) {
-  uint64_t h = STATE_HASH_SEED;
-
-  h = state_hash(h, psx_ptr(&env.memory, PSX_RAM_BASE), PSX_RAM_SIZE);
-  h = state_hash(h, psx_ptr(&env.memory, PSX_SCRATCHPAD), 0x400);
-  fprintf(state_hash_file, "%d %016llx\n", frames_run, (unsigned long long)h);
-}
-
 /* What the PS1 BIOS does with the EXE before the game runs, minus the code:
    puts main's .rodata and .data at their PS1 addresses, where the game C
    reaches them through the GOT. The bytes are built in (data_image.h), so the
@@ -430,9 +416,6 @@ int native_frame_hook(void) {
   static PsyzRect logged_area;
 
   frames_run++;
-  if (state_hash_file != NULL) {
-    write_state_hash();
-  }
   fit_window_to_aspect();
   if (cfg.aspect == 0) {
     update_auto_aspect();
@@ -611,9 +594,6 @@ _Noreturn void native_quit(int code) {
     write_ram_dump(ram_dump_path);
   }
   native_audio_close();
-  if (state_hash_file != NULL) {
-    fclose(state_hash_file);
-  }
   printf("native: exit %d after %d frames\n", code, frames_run);
   fflush(stdout);
   SDL_Quit();
@@ -784,8 +764,7 @@ static void usage(void) {
                   "[--press N:BUTTONS[:HOLD]]... [--warp N:LEVEL]... "
                   "[--fast] [--wav out.wav] [--memcard card.mcd] "
                   "[--memcard2 card.mcd] [--log-level debug|info|warn|error] "
-                  "[--headless] [--deterministic] [--state-hash out.txt] "
-                  "[--ram-dump out.bin] "
+                  "[--headless] [--deterministic] [--ram-dump out.bin] "
                   "[--set KEY=VALUE]... "
                   "[[--config file.toml]... | --no-config]\n"
                   "(--disc is needed unless a config file sets disc)\n");
@@ -857,12 +836,6 @@ int main(int argc, char **argv) {
       run_stub = 1;
     } else if (strcmp(argv[i], "--headless") == 0) {
       headless = 1;
-    } else if (strcmp(argv[i], "--state-hash") == 0 && i + 1 < argc) {
-      state_hash_file = fopen(argv[++i], "w");
-      if (state_hash_file == NULL) {
-        perror(argv[i]);
-        return 2;
-      }
     } else if (strcmp(argv[i], "--ram-dump") == 0 && i + 1 < argc) {
       ram_dump_path = argv[++i];
     } else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {

@@ -312,22 +312,5 @@ def native_gate(
     native.gate(savestate, binary)
 
 
-@native_app.command(
-    "determinism",
-    context_settings={"allow_extra_args": True, "ignore_unknown_options": True},
-)
-def native_determinism(
-    ctx: typer.Context,
-    binary: Annotated[Path, typer.Option("--binary", help="native executable")] = Path(
-        "build/native/spyro"
-    ),
-    keep: Annotated[
-        Path | None, typer.Option("--keep", help="keep both runs' state-hash files here")
-    ] = None,
-) -> None:
-    """Run the native game twice (remaining args are its flags) and compare per-VSync state."""
-    native.determinism(binary, list(ctx.args), keep)
-
-
 if __name__ == "__main__":
     app()

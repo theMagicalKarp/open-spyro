@@ -81,7 +81,6 @@ add_executable(native_tests
     ${HOST}/stick.c
     ${HOST}/audio_format.c
     ${HOST}/virtual_clock.c
-    ${HOST}/state_hash.c
     ${WASM}/shim_helpers.c
     ${HANDASM}/runtime.c
     ${psx_memory_sources}

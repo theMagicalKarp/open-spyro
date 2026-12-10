@@ -316,7 +316,6 @@ which is how most testing is done.
 | `--wav out.wav`            | Also record the audio to a file                                                                        |
 | `--headless`               | Never show the window (screenshots still work)                                                         |
 | `--deterministic`          | Game time follows the VSync count and pad 1 takes only `--press`: same flags, same frames everywhere   |
-| `--state-hash out.txt`     | Write a hash of main RAM and the scratchpad per VSync (`open-spyro native determinism` compares runs)  |
 | `--ram-dump out.bin`       | Save main RAM (2 MiB from 0x80000000) when the run ends, and at each `--shot N` as `out-N.bin`         |
 
 These flags apply to one run only and have no config-file equivalent.

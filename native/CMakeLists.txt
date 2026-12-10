@@ -191,7 +191,6 @@ add_executable(spyro
     ${ROOT}/src/native/host/script.c
     ${ROOT}/src/native/host/stick.c
     ${ROOT}/src/native/host/virtual_clock.c
-    ${ROOT}/src/native/host/state_hash.c
     ${ROOT}/src/native/host/psx_memory.c
     ${TOMLC17}/tomlc17.c
     ${CMAKE_BINARY_DIR}/spyro_w.c
