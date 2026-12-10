@@ -30,10 +30,10 @@ void script_apply_pad(unsigned char *report, int len, unsigned buttons) {
   report[3] &= (unsigned char)~buttons;
 }
 
-void script_shot_path(char *buf, size_t size, const char *screenshot,
-                      int frame) {
-  const char *dot = strrchr(screenshot, '.');
-  int stem = dot ? (int)(dot - screenshot) : (int)strlen(screenshot);
+void script_shot_path(char *buf, size_t size, const char *path, int frame,
+                      const char *ext) {
+  const char *dot = strrchr(path, '.');
+  int stem = dot ? (int)(dot - path) : (int)strlen(path);
 
-  snprintf(buf, size, "%.*s-%d.bmp", stem, screenshot, frame);
+  snprintf(buf, size, "%.*s-%d%s", stem, path, frame, ext);
 }

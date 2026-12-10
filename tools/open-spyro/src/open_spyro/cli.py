@@ -16,6 +16,7 @@ import typer
 
 from open_spyro import (
     c_layout,
+    data_image,
     fixup_hasm,
     funcdiff,
     gen_overlay_yaml,
@@ -255,6 +256,28 @@ def native_got_table(
 ) -> None:
     """Resolve a module's GOT.mem imports to game globals' PS1 addresses."""
     native.got_table(header, module, output, syms or [])
+
+
+@native_app.command("data-image")
+def native_data_image(
+    output: Annotated[
+        Path | None, typer.Option("-o", "--output", help="generated C file to write")
+    ] = None,
+    check: Annotated[
+        Path | None,
+        typer.Option("--check", help="build dir: compare with its EXE and overlays"),
+    ] = None,
+) -> None:
+    """Main and overlay data bytes from the data asm, for the native binary."""
+    if output is None and check is None:
+        raise typer.BadParameter("give -o and/or --check")
+    if output is not None:
+        data_image.write_c(output)
+    if check is not None:
+        bad = data_image.check_build(check)
+        if bad:
+            raise SystemExit("data-image: differs from the build:\n  " + "\n  ".join(bad))
+        print(f"data-image: main + overlays match {check}")
 
 
 @native_app.command("handasm")

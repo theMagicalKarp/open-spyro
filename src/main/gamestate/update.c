@@ -20,6 +20,7 @@
 #include "main_shared.h"
 #include "match_asm.h"
 #include "model.h"
+#include "native_overlay.h"
 #include "pad.h"
 #include "pad_buttons.h"
 #include "pause_menu.h"
@@ -167,7 +168,14 @@ void PauseMenu_Update(void) {
       int offset = *(volatile int *)&g_nLevelLoadByteOffset;
       void *dst = *(void *volatile *)&g_pSharedLoadBuffer;
 
+#ifdef __psyz
+      NativeReadOverlay(WAD_SLOT_TITLESCREEN, dst);
+      (void)lba;
+      (void)count;
+      (void)offset;
+#else
       CdReadSyncSectors(lba, dst, count, offset, CD_STALL_TIMEOUT_TICKS);
+#endif
     }
     while (g_nCdStreamState < CSTREAM_DONE) {
       TickCutsceneBundleLoadStream();
@@ -2409,7 +2417,14 @@ int TickDemoPlayback(void) {
         int count = *(volatile int *)&g_nLevelLoadChunkSize;
         int offset = *(volatile int *)&g_nLevelLoadByteOffset;
         void *dst = *(void *volatile *)&g_pSharedLoadBuffer;
+#ifdef __psyz
+        NativeReadOverlay(WAD_SLOT_TITLESCREEN, dst);
+        (void)lba;
+        (void)count;
+        (void)offset;
+#else
         CdReadSyncSectors(lba, dst, count, offset, CD_STALL_TIMEOUT_TICKS);
+#endif
       }
       while (g_nCdStreamState < CSTREAM_DONE) {
         TickCutsceneBundleLoadStream();

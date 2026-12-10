@@ -20,8 +20,10 @@
 
 #include <SDL3/SDL.h>
 
+#include "data_image.h"
 #include "diag.h"
 #include "host_io.h"
+#include "virtual_clock.h"
 #include "native_host.h"
 
 /* PsyZ backend entry points (sdl3_gpu.c / sdl3_common.h, built natively). */
@@ -150,8 +152,9 @@ u32 w2c_env_Psyz_VideoVSync(struct w2c_env *e, u32 mode) {
     native_audio_vsync();
   }
   if ((int)mode == -1) {
-    return native_fast() ? (u32)native_frames_run()
-                         : (u32)(Psyz_VideoVSync(-1) + native_vsync_offset());
+    return native_fast() || native_deterministic()
+               ? (u32)native_frames_run()
+               : (u32)(Psyz_VideoVSync(-1) + native_vsync_offset());
   }
   if (mode != 1) {
     u64 start;
@@ -199,7 +202,12 @@ void w2c_host_exit(struct w2c_host *h, u32 code) {
 }
 
 u32 w2c_host_now_us(struct w2c_host *h) {
+  static VirtualClock virtual_clock;
+
   (void)h;
+  if (native_deterministic()) {
+    return virtual_clock_now_us(&virtual_clock, native_frames_run());
+  }
   return (u32)SDL_NS_TO_US(SDL_GetTicksNS());
 }
 
@@ -253,4 +261,25 @@ u32 w2c_host_card_path(struct w2c_host *h, u32 port, u32 buf, u32 len) {
   (void)h;
   return (u32)host_io_copy_path(native_card_path((int)port), (char *)PTR(buf),
                                 len);
+}
+u32 w2c_host_overlay_image(struct w2c_host *h, u32 slot, u32 dst) {
+  (void)h;
+  for (int i = 0; i < g_data_overlay_count; i++) {
+    const DataImage *img = &g_data_overlays[i];
+
+    if (img->wad_slot != (int)slot) {
+      continue;
+    }
+    if (img->vram != dst) {
+      return 1;
+    }
+    memset(PTR(img->vram), 0, img->size);
+    for (int j = 0; j < img->nranges; j++) {
+      const DataRange *r = &img->ranges[j];
+
+      memcpy(PTR(r->vram), r->bytes, r->size);
+    }
+    return 0;
+  }
+  return 1;
 }

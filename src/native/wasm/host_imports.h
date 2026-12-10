@@ -32,4 +32,10 @@ HOST_IMPORT(mkdir) int host_mkdir(const char *path);
    port has no card. */
 HOST_IMPORT(card_path) int host_card_path(int port, char *buf, int len);
 
+/* Puts WAD slot `slot`'s overlay image, built into the host
+   (src/native/host/data_image.h), at dst: zeros, then its .rodata and .data.
+   0 on success; nonzero if no built-in overlay is for that slot or dst is not
+   where it loads. */
+HOST_IMPORT(overlay_image) int host_overlay_image(int slot, void *dst);
+
 #endif

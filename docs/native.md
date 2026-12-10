@@ -16,7 +16,13 @@ sound effects, music, cutscene narration and memory-card saves.
 The native build is separate from the byte-matching PS1 build. Nothing here
 affects the PS1 output, and `make check` is still the test every change to
 shared code has to pass. The original feasibility study is in
-[`native-spike.md`](native-spike.md).
+[`native-spike.md`](native-spike.md). Synthetic discs built from original
+assets live in the separate [indigo](https://github.com/theMagicalKarp/indigo)
+project, which releases them as blank discs: zeros where the game's EXE and
+level overlays go. The native executable never reads those parts of a disc (the
+game's code and data are built into it; see [Blank discs](#blank-discs)), so a
+released disc runs as is. CI plays every scenario of a pinned indigo release
+against every change; `make indigo` does the same locally.
 
 - [Quick start](#quick-start)
 - [Playing](#playing)
@@ -308,6 +314,9 @@ which is how most testing is done.
 | `--warp N:LEVEL`           | Load level id LEVEL at VSync N, as the developer level select did                                      |
 | `--fast`                   | No frame limiter; time advances one frame per VSync, so runs are repeatable                            |
 | `--wav out.wav`            | Also record the audio to a file                                                                        |
+| `--headless`               | Never show the window (screenshots still work)                                                         |
+| `--deterministic`          | Game time follows the VSync count and pad 1 takes only `--press`: same flags, same frames everywhere   |
+| `--ram-dump out.bin`       | Save main RAM (2 MiB from 0x80000000) when the run ends, and at each `--shot N` as `out-N.bin`         |
 
 These flags apply to one run only and have no config-file equivalent.
 
@@ -486,18 +495,49 @@ such as two names for one address or arithmetic across symbols, keep working.
 
 ### Booting
 
-`spyro --disc game.cue` does what the PS1 BIOS would
-(`src/native/wasm/game_main.c`): it opens the disc image, finds the game
-executable `SCUS_942.28`, and loads it at `0x80010000`. That puts the game's
-data at its original addresses. The machine code in the file is ignored, since
-the compiled C replaces it. Then it calls the game's `main`.
+`spyro --disc game.cue` does what the PS1 BIOS would, minus reading the
+executable. The game's data is built into the binary: `open-spyro native
+data-image` turns the committed asm under `asm/**/data/` into
+`build/native/data_image.c` (see `src/native/host/data_image.h`), and CI checks
+those bytes against the byte-matching build's EXE and overlays. Before the game
+starts, the host copies main's `.rodata` and `.data` to their original
+addresses (`load_main_image` in `src/native/host/main.c`). There is no machine
+code to load, since the compiled C replaces it, so the disc's `SCUS_942.28` is
+never read. Then `src/native/wasm/game_main.c` opens the disc and calls the
+game's `main`.
 
-Levels need nothing special. The game loads each level's overlay from `WAD.WAD`
-into memory itself, which puts its data in the right place, and since every
-overlay's C is already compiled in, the game's per-level function table just
-points at native functions. Level ids 0–9 and 99 refer to overlays that aren't
+Overlays work the same way. Each place the game reads an overlay from `WAD.WAD`
+(the titlescreen, each level and the credits) calls `NativeReadOverlay` with
+the slot instead (`include/native_overlay.h`), which copies that overlay's
+built-in `.rodata` and `.data` to `0x8007aa38`. Since every overlay's C is
+already compiled in, the game's per-level function table just points at native
+functions. Level ids 0–9 and 99 refer to overlays that aren't
 on the disc; they stop the program if reached
 (`src/native/game/load/level_id_stubs.c`).
+
+### Blank discs
+
+indigo's released scenario discs are blank: original level assets, with zeros
+where the game's EXE and overlays go. Since the native executable takes the
+game's code and data from itself (see [Booting](#booting)) and never reads the
+disc's `SCUS_942.28` or overlay slots, a blank disc runs as is, with no fill
+step and no byte-matching build needed.
+
+```sh
+make native
+gh release download v0.0.2 --repo theMagicalKarp/indigo --pattern '*-ground.zip'
+unzip indigo-v0.0.2-ground.zip
+build/native/spyro --disc ground/synthetic.cue \
+  --set debug.start.direct=true --set debug.start.level=10
+```
+
+`make indigo` (`tools/indigo_discs.sh`) downloads a release (`INDIGO_REF`,
+default `v0.0.2`) and plays every scenario headless, each straight into its
+`scenario.json` level. A scenario passes when its level is in play and the run
+ends cleanly. The scenarios' own assertions live in indigo (`indigo check`).
+`make indigo-play SCENARIO=<name>` opens one of those scenarios in a window to
+play, straight into its level (same `INDIGO_REF` / `INDIGO_DISCS`; `NATIVE_ARGS`
+passes extra options).
 
 ### The PS1 SDK
 

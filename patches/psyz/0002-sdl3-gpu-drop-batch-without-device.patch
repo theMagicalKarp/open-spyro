@@ -1,0 +1,50 @@
+sdl3_gpu: drop the batch when a flush cannot submit it
+
+When SDL_CreateGPUDevice fails (macOS under SDL_VIDEODRIVER=offscreen,
+whose video driver has no Metal view), InitPlatform returns false but the
+game keeps drawing. Draw_FlushBuffer then returned early on the failed
+AcquireCmd without emptying the vertex/index buffers, while
+Draw_EnsureBufferWillNotOverflow relies on the flush to make room: the next
+prims were written past vertex_buf/index_buf into whatever static data
+follows. In open-spyro that was SDL's log-subsystem init state, and the next
+log call spun forever in SDL_ShouldInit.
+
+- Draw_FlushBuffer resets the buffer when there is no command buffer or the
+  transfer buffer cannot be mapped.
+- AcquireCmd returns NULL without logging when there is no device, instead
+  of an error per flush (InitPlatform already reported why).
+
+diff --git a/psyz/src/platform/sdl3_gpu.c b/psyz/src/platform/sdl3_gpu.c
+index 321fe7b..5f62323 100644
+--- a/psyz/src/platform/sdl3_gpu.c
++++ b/psyz/src/platform/sdl3_gpu.c
+@@ -116,6 +116,9 @@ PsyzOverlayRenderCB_SDL3GPU Psyz_OverlayRender_SDL3GPU(
+ }
+ 
+ static SDL_GPUCommandBuffer* AcquireCmd(void) {
++    if (!device) {
++        return NULL; // InitPlatform failed and said why
++    }
+     if (!pending_cmd) {
+         pending_cmd = SDL_AcquireGPUCommandBuffer(device);
+         if (!pending_cmd) {
+@@ -2055,14 +2058,19 @@ void Draw_FlushBuffer(void) {
+     } else {
+         LeaveNative();
+     }
++    // Without a command buffer or a mapping (no GPU device) the batch is
++    // dropped: Draw_EnsureBufferWillNotOverflow relies on the flush emptying
++    // the buffer, and the next prims would otherwise write past its end.
+     SDL_GPUCommandBuffer* cmd = AcquireCmd();
+     if (!cmd) {
++        Draw_ResetBuffer();
+         return;
+     }
+ 
+     u8* map = SDL_MapGPUTransferBuffer(device, vtx_transfer, true);
+     if (!map) {
+         ERRORF("SDL_MapGPUTransferBuffer: %s", SDL_GetError());
++        Draw_ResetBuffer();
+         return;
+     }
+     const Uint32 vtx_size = (Uint32)(sizeof(Vertex) * n_vertices);

@@ -18,9 +18,16 @@ typedef struct NativeSettings {
   const char *disc;    /* disc */
   const char *card[2]; /* memcard.port1, memcard.port2 */
   int fast;            /* debug.fast */
-  int log_level;       /* debug.log_level: 0 debug .. 3 error */
-  int overlay;         /* debug.overlay: start with the diagnostics shown */
-  int start_level;     /* debug.start.level: level id to boot into, 0 = off */
+  /* debug.deterministic: game time follows the VSync count, not the wall
+     clock (VSync(-1), PsyZ's kernel time, the SPU), and only scripted input
+     (--press) reaches the pads, so the same run gives the same frames. */
+  int deterministic;
+  int log_level;   /* debug.log_level: 0 debug .. 3 error */
+  int overlay;     /* debug.overlay: start with the diagnostics shown */
+  int start_level; /* debug.start.level: level id to boot into, 0 = off */
+  /* debug.start.direct: boot into start_level without the logo, title screen
+     or story intro (and without their disc data), as a synthetic disc needs. */
+  int start_direct;
   /* debug.cull_margin: game pixels the side culls reach past each edge of a
      widened view, to show what they drop (0 = the view itself). */
   int cull_margin;

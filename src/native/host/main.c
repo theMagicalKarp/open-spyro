@@ -4,20 +4,23 @@
  *         [--capture out.bmp] [--shot N]... [--resolution-scale N] [--aspect A]
  *         [--press N:BUTTONS[:HOLD]]... [--warp N:LEVEL]... [--fast]
  *         [--wav out.wav] [--memcard card.mcd] [--memcard2 card.mcd]
- *         [--log-level debug|info|warn|error]
- *   spyro --stub [--frames N] [--screenshot out.bmp]
+ *         [--log-level debug|info|warn|error] [--headless]
+ *   spyro --stub [--frames N] [--screenshot out.bmp] [--headless]
  *
  * plus [--set KEY=VALUE]... and [[--config file.toml]... | --no-config] on
  * either form; --disc may instead come from a config file.
  *
- * --disc is the user's disc image (.cue + its .bin); the game's executable
- * and data are read from it. --stub instead runs the stub test scene (a
- * spinning triangle through PsyZ), which needs no disc. --frames ends the run
- * after N VSyncs; --screenshot then writes all of VRAM (1024x512, both display
- * buffers) as a BMP, for checking a run headlessly; --capture writes the
- * displayed frame as the window shows it (at the scaled resolution, and the
- * whole canvas in PsyZ's native mode). --shot N also writes them at VSync N,
- * next to each path (out-N.bmp). --resolution-scale N is short for
+ * --disc is the user's disc image (.cue + its .bin); the game's assets are
+ * read from it. The game's code and data are built in: main's and each
+ * overlay's .rodata and .data (data_image.h), so the disc's SCUS_942.28 and
+ * overlay slots are never read, and a blank disc (indigo's scenario discs)
+ * runs as it is. --stub instead runs the stub test scene (a spinning triangle
+ * through PsyZ), which needs no disc. --frames ends the run after N VSyncs;
+ * --screenshot then writes all of VRAM (1024x512, both display buffers) as a
+ * BMP, for checking a run headlessly; --capture writes the displayed frame as
+ * the window shows it (at the scaled resolution, and the whole canvas in
+ * PsyZ's native mode). --shot N also writes them at VSync N, next to each path
+ * (out-N.bmp). --resolution-scale N is short for
  * --set video.resolution_scale=N, --aspect A for --set video.aspect=A
  * (4:3, 16:9, 21:9, any W:H up to 8:3, or auto for the window's);
  * --resolution-scale takes 1..8 or auto. --press holds pad 1 buttons (BUTTONS:
@@ -25,23 +28,33 @@
  * VSync N, on top of the keyboard / gamepad. --warp starts a load of level id
  * LEVEL (10 = Artisans, 11 = Stone Hill, ...) at VSync N, or as soon as
  * gameplay resumes after it. --fast runs without the 59.94 Hz frame limiter.
+ * --deterministic (debug.deterministic) makes game time follow the VSync
+ * count instead of the wall clock and ignores the keyboard and gamepads, so
+ * the same flags give the same frames on every run and machine.
+ * --ram-dump writes main RAM (2 MiB, from 0x80000000) when the run ends, and
+ * at each --shot VSync next to the path (out-N.bin), for tools that read game
+ * state after a scripted run (indigo's `transplant`).
  * --wav writes the sound output to a WAV file as well.
  * --memcard / --memcard2 insert a raw 128 KiB card image (.mcd, created on
  * the first save) in port A / B; port A defaults to card1.mcd in the user's
  * data directory, "none" leaves the port empty. --log-level takes the word
- * or its first letter.
+ * or its first letter. --headless never shows the window (the GPU still
+ * renders, so --screenshot and --capture work): on Linux without a display
+ * it picks SDL's offscreen video driver, while on macOS, whose offscreen
+ * driver has no Metal device, the window is created but stays hidden.
  *
  * The persistent settings have dotted keys (disc, memcard.port1/port2,
  * debug.fast, debug.log_level, debug.overlay, debug.start.level (boot
  * straight into that level id with a fresh game, showing nothing before it is
- * in play), video.resolution_scale, video.aspect, video.hud; the settings
- * table in config.c).
- * They can come from TOML config files: config.toml in the user's data
- * directory if it exists, or each --config PATH in order (later files override
- * earlier ones; each must exist); --no-config reads none. Relative paths in a
- * file are relative to it, and unknown keys are warned about and ignored. Flags
- * override the files: --set KEY=VALUE sets any key, and --disc, --memcard,
- * --memcard2, --fast and --log-level are short forms of it.
+ * in play), debug.start.direct (do so without the logo, title or intro, nor
+ * their disc data), video.resolution_scale, video.aspect, video.hud; the
+ * settings table in config.c). They can come from TOML config files:
+ * config.toml in the user's data directory if it exists, or each --config PATH
+ * in order (later files override earlier ones; each must exist); --no-config
+ * reads none. Relative paths in a file are relative to it, and unknown keys are
+ * warned about and ignored. Flags override the files: --set KEY=VALUE sets any
+ * key, and --disc, --memcard,
+ * --memcard2, --fast, --deterministic and --log-level are short forms of it.
  *
  * Sets up the PS1 address space (psx_memory.c), instantiates the wasm2c'd
  * module (game C + PsyZ core) and runs it on this thread. PsyZ's platform
@@ -56,6 +69,7 @@
 #include <SDL3/SDL.h>
 
 #include "config.h"
+#include "data_image.h"
 #include "diag.h"
 #include "native_host.h"
 #include "script.h"
@@ -80,6 +94,7 @@ int Psyz_VideoSimulateDisplay(PsyzSize size);
 int Psyz_VideoSetAnchor(int anchor);
 enum { PSYZ_ANCHOR_CENTER = 0 };
 int Psyz_VideoSetInternalResolution(unsigned multiplier);
+int Psyz_VideoSetHeadless(int enable); /* patches/psyz/0003 */
 unsigned Psyz_VideoGetInternalResolution(void);
 unsigned char *Psyz_VideoAllocCapturedFrame(int *w, int *h);
 PsyzRect Psyz_VideoGetDrawArea(void);
@@ -94,6 +109,8 @@ static int frames_run;
 static const char *screenshot_path;
 static const char *capture_path;
 static int run_stub;
+static int headless;
+static const char *ram_dump_path;
 
 enum { MAX_SCRIPT = 64 };
 static int shot_frames[MAX_SCRIPT], n_shots;
@@ -131,6 +148,7 @@ wasm_rt_memory_t *native_memory(void) { return &env.memory; }
 w2c_spyro *native_instance(void) { return &instance; }
 int native_log_level(void) { return cfg.log_level; }
 int native_fast(void) { return cfg.fast || skipping_intro; }
+int native_deterministic(void) { return cfg.deterministic; }
 int native_vsync_offset(void) { return vsync_offset; }
 int native_hiding_frames(void) { return skipping_intro != 0; }
 
@@ -366,6 +384,33 @@ static void end_skip_intro(void) {
   }
 }
 
+/* What the PS1 BIOS does with the EXE before the game runs, minus the code:
+   puts main's .rodata and .data at their PS1 addresses, where the game C
+   reaches them through the GOT. The bytes are built in (data_image.h), so the
+   disc's SCUS_942.28 is never read. .text stays zero: native code never reads
+   it. */
+static void load_main_image(void) {
+  const DataImage *img = &g_data_main;
+
+  for (int i = 0; i < img->nranges; i++) {
+    const DataRange *r = &img->ranges[i];
+
+    memcpy(psx_ptr(&env.memory, r->vram), r->bytes, r->size);
+  }
+}
+
+/* --ram-dump: main RAM as the frame ends. */
+static void write_ram_dump(const char *path) {
+  FILE *f = fopen(path, "wb");
+
+  if (f == NULL) {
+    perror(path);
+    return;
+  }
+  fwrite(psx_ptr(&env.memory, PSX_RAM_BASE), 1, PSX_RAM_SIZE, f);
+  fclose(f);
+}
+
 int native_frame_hook(void) {
   static unsigned logged_res;
   static PsyzRect logged_area;
@@ -414,12 +459,17 @@ int native_frame_hook(void) {
       char path[1024];
 
       if (screenshot_path != NULL) {
-        script_shot_path(path, sizeof(path), screenshot_path, frames_run);
+        script_shot_path(path, sizeof(path), screenshot_path, frames_run,
+                         ".bmp");
         write_screenshot(path);
       }
       if (capture_path != NULL) {
-        script_shot_path(path, sizeof(path), capture_path, frames_run);
+        script_shot_path(path, sizeof(path), capture_path, frames_run, ".bmp");
         write_capture(path);
+      }
+      if (ram_dump_path != NULL) {
+        script_shot_path(path, sizeof(path), ram_dump_path, frames_run, ".bin");
+        write_ram_dump(path);
       }
     }
   }
@@ -540,6 +590,9 @@ _Noreturn void native_quit(int code) {
   if (capture_path != NULL) {
     write_capture(capture_path);
   }
+  if (ram_dump_path != NULL) {
+    write_ram_dump(ram_dump_path);
+  }
   native_audio_close();
   printf("native: exit %d after %d frames\n", code, frames_run);
   fflush(stdout);
@@ -646,7 +699,7 @@ static void rebind_pad1(unsigned char *report, int len) {
                   report[1] != PSYZ_CTRL_ANALOG_PAD)) {
     return;
   }
-  held = gamepad_held() | keyboard_held();
+  held = cfg.deterministic ? 0 : gamepad_held() | keyboard_held();
   report[2] = (unsigned char)~(held >> 8);
   report[3] = (unsigned char)~held;
 }
@@ -661,8 +714,25 @@ void Psyz_PadsSet(int port, const char *src, int len) {
     len = 256;
   }
   memcpy(dst, src, (size_t)len);
+  if (port == 0 && cfg.deterministic && len >= 4) {
+    /* PsyZ reports a port with no keyboard or gamepad behind it as unplugged
+       (Linux's offscreen video driver has neither), and the game pauses on
+       an unplugged pad: deterministic runs always have pad 1 plugged in. */
+    dst[0] = 0;
+    dst[1] = cfg.analog ? PSYZ_CTRL_ANALOG_PAD : PSYZ_CTRL_DIGITAL_PAD;
+  }
   if (port == 0) {
     rebind_pad1(dst, len);
+  } else if (cfg.deterministic && len >= 4) {
+    /* Pad 2 reads the same on every machine: plugged in, nothing held. */
+    dst[0] = 0;
+    dst[1] = PSYZ_CTRL_DIGITAL_PAD;
+    dst[2] = 0xff;
+    dst[3] = 0xff;
+  }
+  if (cfg.deterministic && len > 4) {
+    /* Only --press reaches the pads: the sticks rest centred. */
+    memset(dst + 4, 0x80, (size_t)len - 4);
   }
   stick_shape_report(dst, len, &cfg.stick[0], &cfg.stick[1]);
   if (port == 0) {
@@ -694,6 +764,7 @@ static void usage(void) {
                   "[--press N:BUTTONS[:HOLD]]... [--warp N:LEVEL]... "
                   "[--fast] [--wav out.wav] [--memcard card.mcd] "
                   "[--memcard2 card.mcd] [--log-level debug|info|warn|error] "
+                  "[--headless] [--deterministic] [--ram-dump out.bin] "
                   "[--set KEY=VALUE]... "
                   "[[--config file.toml]... | --no-config]\n"
                   "(--disc is needed unless a config file sets disc)\n");
@@ -763,6 +834,10 @@ int main(int argc, char **argv) {
       set_from_flag("--disc", "disc", argv[++i]);
     } else if (strcmp(argv[i], "--stub") == 0) {
       run_stub = 1;
+    } else if (strcmp(argv[i], "--headless") == 0) {
+      headless = 1;
+    } else if (strcmp(argv[i], "--ram-dump") == 0 && i + 1 < argc) {
+      ram_dump_path = argv[++i];
     } else if (strcmp(argv[i], "--screenshot") == 0 && i + 1 < argc) {
       screenshot_path = argv[++i];
     } else if (strcmp(argv[i], "--capture") == 0 && i + 1 < argc) {
@@ -796,6 +871,8 @@ int main(int argc, char **argv) {
       n_warps++;
     } else if (strcmp(argv[i], "--fast") == 0) {
       set_from_flag("--fast", "debug.fast", "true");
+    } else if (strcmp(argv[i], "--deterministic") == 0) {
+      set_from_flag("--deterministic", "debug.deterministic", "true");
     } else if (strcmp(argv[i], "--memcard") == 0 && i + 1 < argc) {
       set_from_flag("--memcard", "memcard.port1", argv[++i]);
     } else if (strcmp(argv[i], "--memcard2") == 0 && i + 1 < argc) {
@@ -813,7 +890,8 @@ int main(int argc, char **argv) {
   }
 
   if ((!run_stub && cfg.disc == NULL) ||
-      (n_shots > 0 && screenshot_path == NULL && capture_path == NULL)) {
+      (n_shots > 0 && screenshot_path == NULL && capture_path == NULL &&
+       ram_dump_path == NULL)) {
     usage();
   }
   if (!run_stub) {
@@ -846,8 +924,21 @@ int main(int argc, char **argv) {
 
   /* GOT.mem imports resolve to PS1 addresses (spyro_w_got.c) and need no
      context. */
+  if (headless) {
+#if !defined(__APPLE__)
+    if (getenv("SDL_VIDEODRIVER") == NULL && getenv("DISPLAY") == NULL &&
+        getenv("WAYLAND_DISPLAY") == NULL) {
+      SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+    }
+#endif
+    Psyz_VideoSetHeadless(1);
+  }
   diag_init(cfg.overlay);
   skipping_intro = !run_stub && cfg.start_level != 0;
+  if (skipping_intro && cfg.start_direct) {
+    /* No title to leave: the boot itself hands off to the level load. */
+    skipping_intro = 2;
+  }
   if (native_fast()) {
     /* Applied when the backend configures VSync at init. */
     Psyz_VideoSetVsyncMode(PSYZ_VSYNC_LIMITLESS);
@@ -890,6 +981,11 @@ int main(int argc, char **argv) {
       return 2;
     }
     strcpy(psx_ptr(&env.memory, arg), cfg.disc);
+    if (cfg.start_level != 0 && cfg.start_direct) {
+      w2c_spyro_native_set_boot_level(&instance, (u32)cfg.start_level);
+      printf("native: direct boot to level %d\n", cfg.start_level);
+    }
+    load_main_image();
     ret = (int)w2c_spyro_native_main(&instance);
   }
   native_quit(ret);

@@ -66,6 +66,20 @@ Every change must keep the PS1 build byte-identical:
    fatal on wasm)_; check the change in `make native-run`. For level-loader
    changes, `make native-gate SAVESTATE=...` compares the native load against
    PS1 RAM from a DuckStation savestate.
+
+   `make indigo` runs CI's disc-free regression gate: it downloads an
+   [indigo](https://github.com/theMagicalKarp/indigo) release _(needs an
+   authenticated `gh`)_ and plays each blank scenario disc headless, straight
+   into its level. A scenario passes when its level is in play and the run
+   exits cleanly. Each scenario's `log.txt` and `capture.bmp` land next to its
+   disc in `build/indigo/<ref>/<name>/`.
+
+   ```sh
+   make indigo                            # release pinned in the Makefile (v0.0.2)
+   make indigo INDIGO_REF=v0.0.3          # another release
+   make indigo INDIGO_DISCS=path/to/discs # locally built discs (<name>/scenario.json)
+   make indigo FRAMES=1200                # run longer (default 600 VSyncs)
+   ```
 4. **Format & lint.** `make fmt` then `make lint` _(ruff + clang-format, same as
    CI)_.
 5. **Prove the whole build still matches.** `make check` _(build + verify)_ must

@@ -52,9 +52,11 @@ hud = "center"       # or "edges": wide views put the gem and lives counters at 
 
 [debug]
 fast = false       # true: no 59.94 Hz frame limiter
+deterministic = false # true: game time follows VSyncs, not the clock; pads only take --press
 log_level = "info" # "debug", "info", "warn" or "error"
 overlay = false    # true: start with the diagnostics overlay shown (` / L3+R3)
 cull_margin = 0    # wider than 4:3: culls reach this many pixels past each side
 
 [debug.start] # the state a run starts in
 level = 0 # a level id: boot straight into it (21 = Dry Canyon), 0 = title
+direct = false # true: skip the logo, title and intro entirely (and their disc data)
