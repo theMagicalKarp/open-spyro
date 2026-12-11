@@ -23,4 +23,9 @@
 #define SetDrawMode Shim_SetDrawMode
 #define MulMatrix0 Shim_MulMatrix0
 
+/* Frame interpolation's in-between frames do not wait, and are shown from
+ * the buffer the GPU last drew into (render/interp.c). */
+#define VSync Shim_VSync
+#define PutDrawEnv Shim_PutDrawEnv
+
 #endif

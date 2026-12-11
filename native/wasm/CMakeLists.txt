@@ -69,6 +69,7 @@ add_library(native_runtime OBJECT
     ${ROOT}/src/native/wasm/psyz_bridge.c
     ${ROOT}/src/native/wasm/sdk_shim.c
     ${ROOT}/src/native/wasm/shim_helpers.c
+    ${ROOT}/src/native/wasm/interp_math.c
     ${ROOT}/src/native/wasm/memcard.c
     ${ROOT}/src/native/wasm/psyz_fixups.c
     ${ROOT}/src/native/wasm/game_main.c
