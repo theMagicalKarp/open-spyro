@@ -56,10 +56,22 @@ foreach(p ${psyz_patches})
   message(STATUS "PsyZ patch: ${name}")
 endforeach()
 
+# The directories of patched headers: psyz_patch_sources copies the sources
+# next to one there too, so their quoted includes find the patched copy.
+set(psyz_patched_header_dirs)
+foreach(t ${PSYZ_PATCHED})
+  if(t MATCHES "\\.h$")
+    cmake_path(GET t PARENT_PATH dir)
+    list(APPEND psyz_patched_header_dirs ${dir})
+  endif()
+endforeach()
+
 # Publish the staged results, dropping copies no patch touches any more.
 file(GLOB_RECURSE stale RELATIVE ${PSYZ_PATCHED_ROOT} ${PSYZ_PATCHED_ROOT}/*)
 foreach(t ${stale})
-  if(NOT t IN_LIST PSYZ_PATCHED)
+  cmake_path(GET t PARENT_PATH dir)
+  if(NOT t IN_LIST PSYZ_PATCHED AND
+     NOT (t MATCHES "\\.c$" AND dir IN_LIST psyz_patched_header_dirs))
     file(REMOVE ${PSYZ_PATCHED_ROOT}/${t})
   endif()
 endforeach()
@@ -72,14 +84,26 @@ file(REMOVE_RECURSE ${psyz_stage})
 
 # Replace each patched file in the source list LIST_VAR (normalized) with its
 # copy. The copy's directory differs from the original's, so the original's
-# directory is added as an include path for its quoted relative includes.
+# directory is added as an include path for its quoted relative includes. A
+# source in the directory of a patched header is copied there unpatched, so
+# its own directory (searched first for quoted includes) has that header.
 function(psyz_patch_sources list_var)
   set(srcs)
+  set(patched ${PSYZ_PATCHED})
+  set(repo ${PSYZ_REPO})
+  cmake_path(NORMAL_PATH repo)
   foreach(s ${${list_var}})
     cmake_path(NORMAL_PATH s)
     list(APPEND srcs ${s})
+    cmake_path(RELATIVE_PATH s BASE_DIRECTORY ${repo} OUTPUT_VARIABLE t)
+    cmake_path(GET t PARENT_PATH dir)
+    if(dir IN_LIST psyz_patched_header_dirs AND NOT t IN_LIST patched)
+      set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${s})
+      file(COPY_FILE ${s} ${PSYZ_PATCHED_ROOT}/${t} ONLY_IF_DIFFERENT)
+      list(APPEND patched ${t})
+    endif()
   endforeach()
-  foreach(t ${PSYZ_PATCHED})
+  foreach(t ${patched})
     set(orig ${PSYZ_REPO}/${t})
     cmake_path(NORMAL_PATH orig)
     list(FIND srcs ${orig} i)

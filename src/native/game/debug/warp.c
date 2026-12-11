@@ -1,7 +1,9 @@
 /* Native-only level warps: `spyro --warp N:LEVEL` for headless runs (the
  * teardown HandleLevelSelectInput, src/main/gamestate/cheats.c, runs when the
  * dev level select picks a level, from outside the pad handler), and
- * debug.start.level, which leaves the title screen for a level at boot. */
+ * debug.start.level, which leaves the title screen for a level at boot. Also
+ * `spyro --spyro-state N:STATE`, which changes Spyro's state once, for
+ * scripted runs that need a state the script can't easily play into. */
 
 #include "camera.h"
 #include "cd_stream.h"
@@ -32,6 +34,19 @@ __attribute__((export_name("native_warp"))) int native_warp(int level) {
   g_nLevelTransitionTallyActive = 0;
   g_nSkipGamestateDraw = 1;
   g_nCameraNextMode = (CAM_HELD | CAM_MODE_LEVEL_TRANSITION);
+  return 1;
+}
+
+/* Called by the host between frames. Changes Spyro's state as the game's own
+ * transitions do (ChangeSpyroState runs the state's entry setup), once: what
+ * follows is the game's. Returns 1 once done, 0 while the game is not in play
+ * (the host retries). */
+__attribute__((export_name("native_spyro_state"))) int
+native_spyro_state(int state) {
+  if (g_nGamestate != GS_GAMEPLAY) {
+    return 0;
+  }
+  ChangeSpyroState(state);
   return 1;
 }
 

@@ -16,6 +16,7 @@
 #include "level_id.h"
 #include "main_shared.h"
 #include "match_asm.h"
+#include "native_interp.h"
 #include "native_view.h"
 #include "pause_menu.h"
 #include "save_menu.h"
@@ -1991,13 +1992,24 @@ void DragonRescue_Draw(void) {
     if (g_anActorDrawList[0] != 0) {
       short *dl = (short *)g_anActorDrawList;
       int scale;
+      /* natively, an in-between frame blends the scales between two
+         timers (native_interp.h) */
+#ifdef __psyz
+      scale = NativeRescueScaleCurve(g_anDragonRescueScaleCurve,
+                                     g_nDragonRescueTimer);
+#else
       scale =
           g_anDragonRescueScaleCurve[*(volatile int *)&g_nDragonRescueTimer];
+#endif
       dl[0x0E] = (dl[0x0E] * scale) >> 12;
       dl[0x0F] = (dl[0x0F] * scale) >> 12;
       dl[0x10] = (dl[0x10] * scale) >> 12;
       if (g_nDragonRescueTimer >= 9) {
+#ifdef __psyz
+        scale = NativeRescueScaleCosine(g_nDragonRescueTimer);
+#else
         scale = LookupCosine((g_nDragonRescueTimer - 8) * 42);
+#endif
         dl[0x11] = (dl[0x11] * scale) >> 12;
         dl[0x12] = (dl[0x12] * scale) >> 12;
         dl[0x13] = (dl[0x13] * scale) >> 12;

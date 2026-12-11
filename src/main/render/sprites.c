@@ -7,6 +7,7 @@
 #include "gpu_prim.h"
 #include "level_id.h"
 #include "main_shared.h"
+#include "native_interp.h"
 #include "native_view.h"
 #include "vecmath.h"
 
@@ -790,6 +791,13 @@ void EmitTexturedQuad(short *rect, unsigned int *uv, unsigned int *rgb) {
   (*(int *)&g_abHudEggIconBlock[0x29]) /* g_nHudEggCachedCount */
 #define FRAME_CYCLE                                                            \
   (*(int *)&g_abHudEggIconBlock[0x3D]) /* g_nHudFrameCycleMod9 */
+/* The all-gems text wave's cosine-table index: natively, an in-between
+   frame sets it back part of the way (native_interp.h). */
+#ifdef __psyz
+#define GEM_WAVE_INDEX NativeHudGemWaveIndex(GEM_HOLD_TIMER)
+#else
+#define GEM_WAVE_INDEX GEM_HOLD_TIMER * 4 /* unparenthesized, as written */
+#endif
 
 void EnqueueHudSprites(void) {
   void **slot;
@@ -849,10 +857,9 @@ void EnqueueHudSprites(void) {
         rec--;
         phase = 0;
         while ((int)rec >= (int)g_pSpriteRecordWriteCursor) {
-          rec->rotZ =
-              ((unsigned short *)
-                   g_anCosineLut)[(GEM_HOLD_TIMER * 4 + phase) & 0xFF] >>
-              7;
+          rec->rotZ = ((unsigned short *)
+                           g_anCosineLut)[(GEM_WAVE_INDEX + phase) & 0xFF] >>
+                      7;
           *slot = rec;
           slot += 1;
           rec--;
@@ -936,3 +943,4 @@ void EnqueueHudSprites(void) {
 #undef BUTTERFLY_COUNT
 #undef EGG_COUNT
 #undef FRAME_CYCLE
+#undef GEM_WAVE_INDEX
