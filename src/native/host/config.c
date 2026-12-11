@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 #include "config.h"
 #include "tomlc17.h"
@@ -90,6 +91,83 @@ int config_parse_warp(const char *arg, int *frame, int *level) {
   return 0;
 }
 
+/* SpyroState's names (include/spyro_state.h) by value, without SPYRO_ST_;
+   warp_test.c checks each against the enum. */
+static const char *const spyro_state_names[] = {
+    "IDLE",
+    "WALK",
+    "RUN",
+    "STOP",
+    "TURN_AROUND",
+    "JUMP",
+    "FALL",
+    "HURT_TINT",
+    "FACE_TARGET",
+    "SIDESTEP_L1",
+    "SIDESTEP_R1",
+    "CHARGE",
+    "CHARGE_BONK",
+    "TEETER",
+    "HURT",
+    "GLIDE",
+    "GLIDE_DROP",
+    "LIFT",
+    "FIDGET_0",
+    "SLIDE",
+    "CHARGE_AIR",
+    "JOG",
+    "KNOCKBACK",
+    "GLIDE_SLOW",
+    "SUPERCHARGE_AIR",
+    "HURT_PINNED",
+    "SCRIPTED_WALK",
+    "HURT_LONG",
+    "KNOCKBACK_2",
+    "HAZARD",
+    "DEATH",
+    "DEATH_PINNED",
+    "FLY",
+    "FLY_CLIMB",
+    "FLY_DIVE",
+    "SCRIPTED_HOLD",
+    "FIDGET_1",
+    "FIDGET_2",
+    "FIDGET_3",
+    "FIDGET_4",
+    "FIDGET_5",
+    "FIDGET_6",
+    "FIDGET_7",
+    "FIDGET_8",
+    "SUPERCHARGE",
+};
+enum {
+  N_SPYRO_STATES = sizeof(spyro_state_names) / sizeof(spyro_state_names[0])
+};
+
+int config_parse_spyro_state(const char *arg, int *frame, int *state) {
+  const char *s = strchr(arg, ':');
+  char *end;
+  long n;
+
+  if (s == NULL || atoi(arg) <= 0 || *++s == '\0') {
+    return 1;
+  }
+  n = strtol(s, &end, 10);
+  if (*end != '\0') {
+    for (n = 0; n < N_SPYRO_STATES; n++) {
+      if (strcasecmp(s, spyro_state_names[n]) == 0) {
+        break;
+      }
+    }
+  }
+  if (n < 0 || n >= N_SPYRO_STATES) {
+    return 1;
+  }
+  *frame = atoi(arg);
+  *state = (int)n;
+  return 0;
+}
+
 int config_parse_aspect(const char *s, double *aspect) {
   char *end;
   double w, h = 1;
@@ -131,20 +209,14 @@ int config_aspect_request_width(double aspect) {
 
 int config_takes_value(const char *arg) {
   static const char *const flags[] = {
-      "--frames",
-      "--set",
-      "--disc",
-      "--screenshot",
-      "--shot",
-      "--press",
-      "--warp",
-      "--memcard",
-      "--memcard2",
-      "--wav",
-      "--log-level",
-      "--capture",
-      "--resolution-scale",
-      "--aspect",
+      "--frames",  "--set",
+      "--disc",    "--screenshot",
+      "--shot",    "--press",
+      "--warp",    "--spyro-state",
+      "--memcard", "--memcard2",
+      "--wav",     "--log-level",
+      "--capture", "--resolution-scale",
+      "--aspect",  "--fps",
   };
 
   for (size_t i = 0; i < sizeof(flags) / sizeof(flags[0]); i++) {
@@ -192,15 +264,14 @@ enum setting_kind {
   SET_LEVEL,
   SET_RANGE,
   SET_ASPECT,
-  SET_RESOLUTION_SCALE,
+  SET_INT_OR_AUTO,
   SET_KEYS
 };
 static const struct setting {
   const char *key;
   enum setting_kind kind;
-  size_t offset; /* into NativeSettings */
-  double min,
-      max; /* SET_NUMBER's, SET_INT's and SET_RESOLUTION_SCALE's range */
+  size_t offset;   /* into NativeSettings */
+  double min, max; /* SET_NUMBER's, SET_INT's and SET_INT_OR_AUTO's range */
   /* SET_CHOICE's values, NULL-terminated: the field (an int or enum) holds
      the index of the one chosen. */
   const char *const *choices;
@@ -253,10 +324,14 @@ static const struct setting {
     KEYS("right", 13),
     KEYS("down", 14),
     KEYS("left", 15),
-    {"video.resolution_scale", SET_RESOLUTION_SCALE,
-     offsetof(NativeSettings, resolution_scale), 1, 8, NULL},
+#define INT_OR_AUTO(key, member, min, max)                                     \
+  {key, SET_INT_OR_AUTO, offsetof(NativeSettings, member), min, max, NULL}
+    INT_OR_AUTO("video.resolution_scale", resolution_scale, 1, 8),
     SETTING("video.aspect", SET_ASPECT, aspect),
     CHOICE("video.hud", hud_edges, hud_modes),
+    INT_OR_AUTO("video.fps", fps, CONFIG_FPS_MIN, CONFIG_FPS_MAX),
+    SETTING("video.interpolate", SET_BOOL, interpolate),
+#undef INT_OR_AUTO
 #undef KEYS
 #undef STICK
 #undef CHOICE
@@ -301,18 +376,19 @@ static const char *setting_want(const struct setting *t) {
     return "[inner, outer] with 0 <= inner < outer <= 1";
   case SET_ASPECT:
     return "\"auto\" or a width:height from 4:3 to 8:3 (\"16:9\")";
-  case SET_RESOLUTION_SCALE:
-    return "\"auto\" or a whole number from 1 to 8";
   case SET_KEYS:
     return "a key name or an array of up to 4 (\"k\", [\"k\", \"space\"], [] "
            "for none), not escape, f4, f6, grave or equals";
   case SET_NUMBER:
-  case SET_INT: {
+  case SET_INT:
+  case SET_INT_OR_AUTO: {
     static char want[64];
 
     snprintf(want, sizeof(want), "%s from %g to %g",
-             t->kind == SET_INT ? "a whole number" : "a number", t->min,
-             t->max);
+             t->kind == SET_INT_OR_AUTO ? "\"auto\" or a whole number"
+             : t->kind == SET_INT       ? "a whole number"
+                                        : "a number",
+             t->min, t->max);
     return want;
   }
   }
@@ -365,12 +441,12 @@ static int store_setting(NativeSettings *s, const struct setting *t,
     *(int *)field = (int)v;
     return 1;
   }
-  case SET_RESOLUTION_SCALE:
+  case SET_INT_OR_AUTO:
     if (strcmp(value, "auto") == 0) {
       *(int *)field = 0;
       return 1;
     }
-    /* fall through: a whole number, 1..8 */
+    /* fall through: a whole number in range */
   case SET_INT: {
     char *end;
     long v = strtol(value, &end, 10);
@@ -536,7 +612,7 @@ static int config_value(NativeSettings *s, const char *file, const char *key,
              v.type == TOML_FP64 ? v.u.fp64 : (double)v.u.int64);
     value = buf;
   } else if ((t->kind == SET_LEVEL || t->kind == SET_INT ||
-              t->kind == SET_RESOLUTION_SCALE) &&
+              t->kind == SET_INT_OR_AUTO) &&
              v.type == TOML_INT64) {
     snprintf(buf, sizeof(buf), "%lld", (long long)v.u.int64);
     value = buf;
@@ -569,7 +645,7 @@ static int config_value(NativeSettings *s, const char *file, const char *key,
     }
   } else if (t->kind == SET_NUMBER || t->kind == SET_LEVEL ||
              t->kind == SET_INT || t->kind == SET_RANGE ||
-             (t->kind == SET_RESOLUTION_SCALE &&
+             (t->kind == SET_INT_OR_AUTO &&
               !(v.type == TOML_STRING && strcmp(v.u.s, "auto") == 0))) {
     value = NULL;
   } else if (t->kind == SET_PATH && v.type == TOML_STRING) {
