@@ -90,6 +90,15 @@ _(main EXE + 37 overlays)_. Full report in [`PROGRESS.md`](PROGRESS.md).</sup>
   the small set of hand-written asm routines is translated)_, focuses on Spyro 1,
   and aims for a platform layer that reaches beyond PC.
 
+## Community ports
+
+Independent projects that bring open-spyro to more platforms:
+
+- **[SiameseDreaming/OpenSpyroX](https://github.com/SiameseDreaming/OpenSpyroX)**
+  runs natively on the **original Xbox** _(alpha)_. It builds on open-spyro's
+  game code and adds hardware-accelerated rendering, 60 FPS interpolation,
+  widescreen, controller rumble and Xbox profile saves.
+
 ## Getting started
 
 ### Supplying the disc
