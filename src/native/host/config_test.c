@@ -372,6 +372,19 @@ TEST(start_direct) {
   CHECK_INT(s.start_level, 10);
 }
 
+TEST(start_save) {
+  NativeSettings s = fresh();
+
+  CHECK(s.start_save == NULL);
+  CHECK_INT(config_set(&s, "--set", "debug.start.save", "leg.sav"), 0);
+  CHECK_STR(s.start_save, "leg.sav");
+  /* A config file's path is relative to it. */
+  CHECK_INT(config_load_string(&s, "/etc/spyro/x.toml",
+                               "[debug.start]\nsave = \"a.sav\"\n"),
+            0);
+  CHECK_STR(s.start_save, "/etc/spyro/a.sav");
+}
+
 /* A rejected start_level keeps the one already set. */
 TEST(start_level_rejected_keeps_previous) {
   NativeSettings s = fresh();

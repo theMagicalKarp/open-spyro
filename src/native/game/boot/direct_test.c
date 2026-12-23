@@ -8,6 +8,7 @@
  * binary, so the stubs and globals are renamed (warp_test.c has some too). */
 
 #define InitNewGameState direct_InitNewGameState
+#define ApplySaveGameBuffer direct_ApplySaveGameBuffer
 #define LoadAssetDirectoryFromCd direct_LoadAssetDirectoryFromCd
 #define LoadActorMeshTables direct_LoadActorMeshTables
 #define BeginStoryIntro direct_BeginStoryIntro
@@ -37,6 +38,7 @@
 #define OPEN_SPYRO_FUNCS_H
 #include "types.h"
 void InitNewGameState(void);
+int ApplySaveGameBuffer(unsigned char *buf);
 void LoadAssetDirectoryFromCd(void);
 void FillWord(void *dst, int value, int bytes);
 void PutDispEnv(DISPENV *env);
@@ -75,6 +77,12 @@ static void called(char c) { calls[strlen(calls)] = c; }
 void LoadAssetDirectoryFromCd(void) { called('D'); }
 void LoadActorMeshTables(void) { called('M'); }
 void InitNewGameState(void) { called('N'); }
+int ApplySaveGameBuffer(unsigned char *buf) {
+  /* As the original: the level the game was saved in. */
+  g_nActiveLevelId = buf[SAVE_OFFSET(levelId)];
+  called('A');
+  return 1;
+}
 void BeginStoryIntro(void) {
   /* As the original: GS_TITLE and the mode block zeroed. */
   g_nGamestate = GS_TITLE;
@@ -112,6 +120,7 @@ static void reset(void) {
   g_FrameDispEnv1.isrgb24 = 1;
   g_pWorkAreaTop = NULL;
   boot_level = 0;
+  has_start_save = 0;
 }
 
 TEST(direct_boot_off_by_default) {
@@ -139,4 +148,17 @@ TEST(direct_boot_takes_loaded_game_exit) {
   CHECK_INT(g_nActiveLevelId, LEVEL_STONE_HILL);
   CHECK_INT(g_nSkipGamestateDraw, 1);
   CHECK_INT(g_nFrameStep, 2);
+}
+
+/* The save's progress goes over the fresh game's, but not its level. */
+TEST(direct_boot_applies_start_save) {
+  SaveGameBuffer *save;
+
+  reset();
+  native_set_boot_level(LEVEL_STONE_HILL);
+  save = native_start_save_buffer();
+  save->levelId = LEVEL_ARTISANS;
+  CHECK_INT(NativeBootToLevel(), 1);
+  CHECK_STR(calls, "DCMSNA");
+  CHECK_INT(g_nActiveLevelId, LEVEL_STONE_HILL);
 }

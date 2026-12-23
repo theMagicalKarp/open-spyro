@@ -113,18 +113,19 @@ _(The full set, including overlays and `.STR` streams, is in
 `config/sha1sums.txt`.)_
 
 **No disc?** [indigo](https://github.com/theMagicalKarp/indigo) is a separate
-project that builds **blank scenario discs** from its own original _(CC0)_
-assets, with no game code or copyrighted data on them. The native executable
-carries the game's code, so these discs boot straight into a level without the
-original disc. CI plays every scenario of a pinned indigo release on each
-platform, and `make indigo` does the same locally. To play one yourself:
+project that builds a **blank disc** of all 35 levels from its own original
+_(CC0)_ assets, with no game code or copyrighted data on it. The native
+executable carries the game's code, so the disc boots straight into a level
+without the original disc. CI plays a pinned version of it on each platform,
+from the first hub to both endings, and `make indigo` does the same locally. To
+play it yourself _(needs [uv](https://docs.astral.sh/uv))_:
 
 ```sh
-make indigo-play SCENARIO=ground   # downloads the release (INDIGO_REF, default v0.0.2) if needed
+make indigo-play            # from level 10; fetches indigo (INDIGO_REF, default v0.0.3) if needed
+make indigo-play LEVEL=30   # from another level
 ```
 
-An unknown `SCENARIO` lists the names that release has. _(See
-[Blank discs](docs/native.md#blank-discs).)_
+_(See [Blank discs](docs/native.md#blank-discs).)_
 
 ### Native build
 
