@@ -228,6 +228,7 @@ static const struct setting {
     SETTING("debug.overlay", SET_BOOL, overlay),
     SETTING("debug.start.level", SET_LEVEL, start_level),
     SETTING("debug.start.direct", SET_BOOL, start_direct),
+    SETTING("debug.start.save", SET_PATH, start_save),
     INTEGER("debug.cull_margin", cull_margin, 0, 256),
     CHOICE("input.pad", analog, pad_modes),
     STICK("analog.left", 0),

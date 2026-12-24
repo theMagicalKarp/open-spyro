@@ -28,6 +28,9 @@ typedef struct NativeSettings {
   /* debug.start.direct: boot into start_level without the logo, title screen
      or story intro (and without their disc data), as a synthetic disc needs. */
   int start_direct;
+  /* debug.start.save: a save image (include/save_game.h) a direct boot starts
+     with, in place of a fresh game; NULL = none. */
+  const char *start_save;
   /* debug.cull_margin: game pixels the side culls reach past each edge of a
      widened view, to show what they drop (0 = the view itself). */
   int cull_margin;

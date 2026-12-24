@@ -18,11 +18,11 @@ affects the PS1 output, and `make check` is still the test every change to
 shared code has to pass. The original feasibility study is in
 [`native-spike.md`](native-spike.md). Synthetic discs built from original
 assets live in the separate [indigo](https://github.com/theMagicalKarp/indigo)
-project, which releases them as blank discs: zeros where the game's EXE and
+project, which releases a blank disc: zeros where the game's EXE and
 level overlays go. The native executable never reads those parts of a disc (the
 game's code and data are built into it; see [Blank discs](#blank-discs)), so a
-released disc runs as is. CI plays every scenario of a pinned indigo release
-against every change; `make indigo` does the same locally.
+released disc runs as is. CI plays a pinned version of it against every change;
+`make indigo` does the same locally.
 
 - [Quick start](#quick-start)
 - [Playing](#playing)
@@ -205,6 +205,8 @@ comment. In brief:
 | `debug.overlay`                  | `false`      | Start with the diagnostics overlay showing                   |
 | `debug.cull_margin`              | `0`          | Draw this many extra pixels past each edge of a wide view    |
 | `debug.start.level`              | `0`          | Boot straight into this level id (`0` is the title screen)   |
+| `debug.start.direct`             | `false`      | ... without the logo, title and intro or their disc data     |
+| `debug.start.save`               | none         | ... and with this save image's progress (needs `direct`)     |
 
 ### Stick tuning
 
@@ -324,6 +326,11 @@ Some level ids: 10 is Artisans, 21 is Dry Canyon. Setting
 `debug.start.level = LEVEL` boots straight into a level with a fresh game, no
 button presses needed. It skips the boot screens quickly with nothing shown or
 heard, then switches back to normal speed once the level is playing.
+
+`debug.start.save = PATH`, with `debug.start.direct`, starts with the progress of
+a save image instead: the 0x600 bytes `include/save_game.h` lays out, as
+`ApplySaveGameBuffer` reads them. The level is still `debug.start.level`, not the
+save's. A file of another size or with a wrong checksum is refused.
 
 Examples:
 
@@ -517,7 +524,7 @@ on the disc; they stop the program if reached
 
 ### Blank discs
 
-indigo's released scenario discs are blank: original level assets, with zeros
+indigo's released world disc is blank: original level assets, with zeros
 where the game's EXE and overlays go. Since the native executable takes the
 game's code and data from itself (see [Booting](#booting)) and never reads the
 disc's `SCUS_942.28` or overlay slots, a blank disc runs as is, with no fill
@@ -525,19 +532,23 @@ step and no byte-matching build needed.
 
 ```sh
 make native
-gh release download v0.0.2 --repo theMagicalKarp/indigo --pattern '*-ground.zip'
-unzip indigo-v0.0.2-ground.zip
-build/native/spyro --disc ground/synthetic.cue \
+gh release download v0.0.3 --repo theMagicalKarp/indigo --pattern '*-world.zip'
+unzip indigo-v0.0.3-world.zip
+build/native/spyro --disc world/synthetic.cue \
   --set debug.start.direct=true --set debug.start.level=10
 ```
 
-`make indigo` (`tools/indigo_discs.sh`) downloads a release (`INDIGO_REF`,
-default `v0.0.2`) and plays every scenario headless, each straight into its
-`scenario.json` level. A scenario passes when its level is in play and the run
-ends cleanly. The scenarios' own assertions live in indigo (`indigo check`).
-`make indigo-play SCENARIO=<name>` opens one of those scenarios in a window to
-play, straight into its level (same `INDIGO_REF` / `INDIGO_DISCS`; `NATIVE_ARGS`
-passes extra options).
+The disc has a level for each of the game's 35 level ids. `make indigo`
+(`tools/indigo_world.sh`) fetches indigo at a tag or full commit SHA (`INDIGO_REF`,
+default `v0.0.3`; or uses the checkout `INDIGO_DIR`), builds the disc and runs `indigo
+world test` with this build. It boots into every level, goes through every portal,
+way back and balloon flight, plays the scenarios of the scenes in the levels, and
+plays the game a world at a time to both endings (later worlds start with
+`debug.start.save`). The checks live in indigo and read the game's state from RAM.
+`make indigo-play LEVEL=30` opens the disc in a window from a level (default 10),
+and `SCENE=<name>` one of indigo's scenes by itself (`NATIVE_ARGS` passes extra
+options). Both read `spyro.toml` in the indigo checkout; a fetched one starts as a
+copy of this repo's `spyro.example.toml`.
 
 ### The PS1 SDK
 

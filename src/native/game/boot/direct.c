@@ -9,7 +9,10 @@
 #include "globals.h"
 #include "gpu_prim.h"
 #include "main_shared.h"
+#include "save_game.h"
 #include "title_state.h"
+
+int ApplySaveGameBuffer(unsigned char *buf); /* save.c */
 
 /* The level id to boot into, set by the host before the game's main();
  * 0 boots as the original does. */
@@ -20,13 +23,26 @@ native_set_boot_level(int level) {
   boot_level = level;
 }
 
-/* Called from Initialize once the hardware and CD are up. When a boot level
- * is set, does the rest of the boot with no logo, title data or title
- * backdrop cutscene: reads the WAD table of contents and the resident mesh
- * directory, then leaves the game where the opening cutscene's end leaves it
+/* debug.start.save: the save image a direct boot starts with, copied in by the
+ * host (which has checked it) before the game's main(). */
+static SaveGameBuffer start_save;
+static int has_start_save;
+
+__attribute__((export_name("native_start_save_buffer"))) void *
+native_start_save_buffer(void) {
+  has_start_save = 1;
+  return &start_save;
+}
+
+/* Called from Initialize once the hardware and CD are up. When a boot level is
+ * set, does the rest of the boot with no logo, title data or title backdrop
+ * cutscene: reads the WAD table of contents and the resident mesh directory,
+ * then leaves the game where the opening cutscene's end leaves it
  * (DispatchSpecialCutscene), on the story intro's load-game exit into the
  * level, which StoryIntro_Update streams in (the host cuts its fly-over
- * short). Returns 1 when it did the boot (Initialize returns), else 0. */
+ * short). With a start save, the game has its progress instead of a fresh
+ * one's; the level is still the boot level. Returns 1 when it did the boot
+ * (Initialize returns), else 0. */
 int NativeBootToLevel(void) {
   int *mode = g_anTitleModeBlock;
   RECT clear;
@@ -55,6 +71,9 @@ int NativeBootToLevel(void) {
   g_nStoryIntroSubstate = STORY_INTRO_ARM;
   g_nTitleExitPath = TITLE_EXIT_LOADED_GAME;
   InitNewGameState();
+  if (has_start_save) {
+    ApplySaveGameBuffer((unsigned char *)&start_save);
+  }
   g_nActiveLevelId = boot_level;
   g_nScreenFadeLevel = 0;
   g_nSkipGamestateDraw = 1;

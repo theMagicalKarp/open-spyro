@@ -13,7 +13,7 @@
  * --disc is the user's disc image (.cue + its .bin); the game's assets are
  * read from it. The game's code and data are built in: main's and each
  * overlay's .rodata and .data (data_image.h), so the disc's SCUS_942.28 and
- * overlay slots are never read, and a blank disc (indigo's scenario discs)
+ * overlay slots are never read, and a blank disc (indigo's world disc)
  * runs as it is. --stub instead runs the stub test scene (a spinning triangle
  * through PsyZ), which needs no disc. --frames ends the run after N VSyncs;
  * --screenshot then writes all of VRAM (1024x512, both display buffers) as a
@@ -47,12 +47,14 @@
  * debug.fast, debug.log_level, debug.overlay, debug.start.level (boot
  * straight into that level id with a fresh game, showing nothing before it is
  * in play), debug.start.direct (do so without the logo, title or intro, nor
- * their disc data), video.resolution_scale, video.aspect, video.hud; the
+ * their disc data), debug.start.save (with it, start with the progress of a
+ * save image, 0x600 bytes as include/save_game.h lays out),
+ * video.resolution_scale, video.aspect, video.hud; the
  * settings table in config.c). They can come from TOML config files:
  * config.toml in the user's data directory if it exists, or each --config PATH
  * in order (later files override earlier ones; each must exist); --no-config
- * reads none. Relative paths in a file are relative to it, and unknown keys are
- * warned about and ignored. Flags override the files: --set KEY=VALUE sets any
+ * reads none. Relative paths in a file are relative to it, and a bad value or
+ * unknown key ends the run. Flags override the files: --set KEY=VALUE sets any
  * key, and --disc, --memcard,
  * --memcard2, --fast, --deterministic and --log-level are short forms of it.
  *
@@ -794,6 +796,44 @@ static void load_default_config(void) {
   }
 }
 
+/* debug.start.save's image, for the module once it is up. The game takes a
+ * bad one as it is (its menus check the checksum themselves), so it is checked
+ * here: the byte sum of all that goes before the checksum. */
+enum { SAVE_BYTES = 0x600, SAVE_CHECKSUM = 0x58C }; /* save_game.h */
+static unsigned char start_save[SAVE_BYTES];
+
+static int read_start_save(const char *path) {
+  FILE *f = fopen(path, "rb");
+  unsigned sum = 0, stored = 0;
+  size_t n;
+  int more, i;
+
+  if (f == NULL) {
+    fprintf(stderr, "native: cannot read debug.start.save %s\n", path);
+    return -1;
+  }
+  n = fread(start_save, 1, sizeof(start_save), f);
+  more = fgetc(f) != EOF;
+  fclose(f);
+  if (n != sizeof(start_save) || more) {
+    fprintf(stderr, "native: debug.start.save %s is not a %d-byte save image\n",
+            path, SAVE_BYTES);
+    return -1;
+  }
+  for (i = 0; i < SAVE_CHECKSUM; i++) {
+    sum += start_save[i];
+  }
+  for (i = 0; i < 4; i++) {
+    stored |= (unsigned)start_save[SAVE_CHECKSUM + i] << (8 * i);
+  }
+  if (sum != stored) {
+    fprintf(stderr, "native: debug.start.save %s: checksum %u, not %u\n", path,
+            stored, sum);
+    return -1;
+  }
+  return 0;
+}
+
 int main(int argc, char **argv) {
   u32 table_size;
   int ret;
@@ -908,6 +948,16 @@ int main(int argc, char **argv) {
     }
     fclose(f);
   }
+  if (!run_stub && cfg.start_save != NULL) {
+    if (cfg.start_level == 0 || !cfg.start_direct) {
+      fprintf(stderr, "native: debug.start.save needs debug.start.level and "
+                      "debug.start.direct\n");
+      return 2;
+    }
+    if (read_start_save(cfg.start_save) != 0) {
+      return 2;
+    }
+  }
   wasm_rt_init();
   if (psx_memory_init(&env.memory) != 0) {
     return 1;
@@ -984,6 +1034,12 @@ int main(int argc, char **argv) {
     if (cfg.start_level != 0 && cfg.start_direct) {
       w2c_spyro_native_set_boot_level(&instance, (u32)cfg.start_level);
       printf("native: direct boot to level %d\n", cfg.start_level);
+      if (cfg.start_save != NULL) {
+        memcpy(
+            psx_ptr(&env.memory, w2c_spyro_native_start_save_buffer(&instance)),
+            start_save, sizeof(start_save));
+        printf("native: starting with the save %s\n", cfg.start_save);
+      }
     }
     load_main_image();
     ret = (int)w2c_spyro_native_main(&instance);
