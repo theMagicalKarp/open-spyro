@@ -390,11 +390,11 @@ build/native-test/native_tests FILTER   # tests whose name contains FILTER
 ```
 
 When code is tied up with SDL, PsyZ or wasm2c, the testable part is split into
-its own file (`host_io.c`, `script.c`, `stick.c`, `audio_format.c`,
-`diag_stats.c`, `shim_helpers.c`) so it can be tested alone. Tests for code that
-runs inside wasm `#include` the file under test rather than linking it, and
-provide the `host_*` functions it calls. Tests for native game code also define
-the game globals the code uses.
+its own file (`host_io.c`, `script.c`, `start_save.c`, `stick.c`,
+`audio_format.c`, `diag_stats.c`, `shim_helpers.c`) so it can be tested alone.
+Tests for code that runs inside wasm `#include` the file under test rather than
+linking it, and provide the `host_*` functions it calls. Tests for native game
+code also define the game globals the code uses.
 
 ### Changing shared code
 

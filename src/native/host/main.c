@@ -75,6 +75,7 @@
 #include "diag.h"
 #include "native_host.h"
 #include "script.h"
+#include "start_save.h"
 #include "stick.h"
 #include "tomlc17.h"
 
@@ -796,43 +797,8 @@ static void load_default_config(void) {
   }
 }
 
-/* debug.start.save's image, for the module once it is up. The game takes a
- * bad one as it is (its menus check the checksum themselves), so it is checked
- * here: the byte sum of all that goes before the checksum. */
-enum { SAVE_BYTES = 0x600, SAVE_CHECKSUM = 0x58C }; /* save_game.h */
-static unsigned char start_save[SAVE_BYTES];
-
-static int read_start_save(const char *path) {
-  FILE *f = fopen(path, "rb");
-  unsigned sum = 0, stored = 0;
-  size_t n;
-  int more, i;
-
-  if (f == NULL) {
-    fprintf(stderr, "native: cannot read debug.start.save %s\n", path);
-    return -1;
-  }
-  n = fread(start_save, 1, sizeof(start_save), f);
-  more = fgetc(f) != EOF;
-  fclose(f);
-  if (n != sizeof(start_save) || more) {
-    fprintf(stderr, "native: debug.start.save %s is not a %d-byte save image\n",
-            path, SAVE_BYTES);
-    return -1;
-  }
-  for (i = 0; i < SAVE_CHECKSUM; i++) {
-    sum += start_save[i];
-  }
-  for (i = 0; i < 4; i++) {
-    stored |= (unsigned)start_save[SAVE_CHECKSUM + i] << (8 * i);
-  }
-  if (sum != stored) {
-    fprintf(stderr, "native: debug.start.save %s: checksum %u, not %u\n", path,
-            stored, sum);
-    return -1;
-  }
-  return 0;
-}
+/* debug.start.save's image, for the module once it is up (start_save.c). */
+static unsigned char start_save[SAVE_IMAGE_BYTES];
 
 int main(int argc, char **argv) {
   u32 table_size;
@@ -948,15 +914,15 @@ int main(int argc, char **argv) {
     }
     fclose(f);
   }
-  if (!run_stub && cfg.start_save != NULL) {
-    if (cfg.start_level == 0 || !cfg.start_direct) {
-      fprintf(stderr, "native: debug.start.save needs debug.start.level and "
-                      "debug.start.direct\n");
-      return 2;
-    }
-    if (read_start_save(cfg.start_save) != 0) {
-      return 2;
-    }
+  if (start_save_bad_combo(run_stub, cfg.start_level, cfg.start_direct,
+                           cfg.start_save != NULL)) {
+    fprintf(stderr, "native: debug.start.save needs debug.start.level and "
+                    "debug.start.direct\n");
+    return 2;
+  }
+  if (!run_stub && cfg.start_save != NULL &&
+      start_save_read(cfg.start_save, start_save) != 0) {
+    return 2;
   }
   wasm_rt_init();
   if (psx_memory_init(&env.memory) != 0) {

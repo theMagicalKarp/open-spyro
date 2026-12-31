@@ -20,10 +20,18 @@
 # build/world/<run>/; a failed run keeps its RAM dumps there too. --play reads the
 # checkout's spyro.toml, which in a fetched one starts as a copy of this repo's
 # spyro.example.toml.
+#
+# The test run first plays [ADDRESS]'s own unit tests for the world disc, the
+# save image and the scenario checks (the inventory guards: every level, link,
+# area and tour leg accounted for), then the world itself — and afterwards
+# refuses to pass unless exactly INDIGO_EXPECTED_RUNS runs passed (243 at
+# v0.0.3), so a suite that quietly empties cannot go green. Bump both
+# INDIGO_REF and INDIGO_EXPECTED_RUNS together.
 set -euo pipefail
 
 INDIGO_REPO="${INDIGO_REPO:-https://github.com/theMagicalKarp/indigo}"
 INDIGO_REF="${INDIGO_REF:-v0.0.3}"
+INDIGO_EXPECTED_RUNS="${INDIGO_EXPECTED_RUNS:-243}"
 SPYRO="${SPYRO:-build/native/spyro}"
 
 [[ -x "$SPYRO" ]] || { echo "indigo: no $SPYRO (make native)" >&2; exit 2; }
@@ -57,4 +65,29 @@ if [[ "${1:-}" == "--play" ]]; then
   fi
   exec "${indigo[@]}" play "$what" "$@"
 fi
-exec "${indigo[@]}" world test
+
+# [ADDRESS]'s inventory guards, so a checkout whose disc, links, areas or tour
+# quietly lost a level cannot pass on the runs that remain.
+for t in world_test.py save_game_test.py scenarios/data_test.py; do
+  [[ -f "$dir/src/indigo/$t" ]] || {
+    echo "indigo: $dir/src/indigo/$t missing (checkout too old for the run-count guard)" >&2
+    exit 2
+  }
+done
+(cd "$dir" && uv run --locked pytest -q \
+  src/indigo/world_test.py src/indigo/save_game_test.py src/indigo/scenarios/data_test.py)
+
+log="$dir/build/world-test.log"
+mkdir -p "$(dirname "$log")"
+"${indigo[@]}" world test 2>&1 | tee "$log"
+runs="$(sed -nE 's/^indigo world: ([0-9]+) run\(s\) passed$/\1/p' "$log" | tail -n 1)"
+[[ -n "$runs" ]] || {
+  echo "indigo: world test reported no pass count (see $log)" >&2
+  exit 1
+}
+[[ "$runs" == "$INDIGO_EXPECTED_RUNS" ]] || {
+  echo "indigo: $runs world run(s) passed, expected $INDIGO_EXPECTED_RUNS" >&2
+  echo "indigo: if INDIGO_REF was bumped on purpose, update INDIGO_EXPECTED_RUNS in tools/indigo_world.sh" >&2
+  exit 1
+}
+echo "indigo: all $runs world run(s) passed"

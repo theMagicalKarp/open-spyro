@@ -189,6 +189,7 @@ add_executable(spyro
     ${ROOT}/src/native/host/audio_format.c
     ${ROOT}/src/native/host/host_io.c
     ${ROOT}/src/native/host/script.c
+    ${ROOT}/src/native/host/start_save.c
     ${ROOT}/src/native/host/stick.c
     ${ROOT}/src/native/host/virtual_clock.c
     ${ROOT}/src/native/host/psx_memory.c

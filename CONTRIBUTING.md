@@ -73,6 +73,10 @@ Every change must keep the PS1 build byte-identical:
    the game a world at a time. Each run is checked by the state it ends in, and
    leaves its `log.txt` and `capture.bmp` in
    `build/indigo/<ref>/build/world/<run>/`.
+   The gate first runs [PERSON_NAME]'s unit tests for the world disc, save image and
+   scenario checks, and refuses to pass unless exactly `INDIGO_EXPECTED_RUNS` runs
+   pass (243 at the pinned version, in `tools/indigo_world.sh` — bump it with
+   `INDIGO_REF`).
 
    ```sh
    make indigo                        # the version pinned in tools/indigo_world.sh (v0.0.3)

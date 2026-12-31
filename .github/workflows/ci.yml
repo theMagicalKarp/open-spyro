@@ -144,7 +144,9 @@ jobs:
       # native build on every host: every level, portal and scenario, and the
       # game a world at a time. The disc carries only indigo's own assets
       # (original, CC0) and no game code; the native binary carries the code and
-      # the EXE and overlay data. Bump INDIGO_REF to pick up a new world.
+      # the EXE and overlay data. Bump INDIGO_REF to pick up a new world, and
+      # INDIGO_EXPECTED_RUNS in tools/indigo_world.sh with it: the gate refuses
+      # to pass unless exactly that many runs pass.
       - name: Play indigo's world disc
         env:
           INDIGO_REF: v0.0.3
