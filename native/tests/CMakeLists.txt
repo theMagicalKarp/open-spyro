@@ -78,6 +78,7 @@ add_executable(native_tests
     ${HOST}/host_io.c
     ${HOST}/keymap.c
     ${HOST}/script.c
+    ${HOST}/start_save.c
     ${HOST}/stick.c
     ${HOST}/audio_format.c
     ${HOST}/virtual_clock.c

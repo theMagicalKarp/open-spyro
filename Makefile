@@ -42,8 +42,8 @@ help: ## Print this help (default target)
 	@echo ""
 	@echo "  native       Build the native executable: macOS arm64, Linux arm64/x86_64 (build/native/spyro; needs tools/native_setup.sh)"
 	@echo "  native-run   Run it with spyro.toml (NATIVE_ARGS=\"--frames 300 --screenshot out.bmp\" to pass options)"
-	@echo "  indigo       Play every indigo scenario disc headless, pass/fail (INDIGO_REF=v0.0.2)"
-	@echo "  indigo-play  Play one indigo scenario disc in a window (SCENARIO=name)"
+	@echo "  indigo       Play indigo's world disc headless, all of it, pass/fail (INDIGO_REF=v0.0.3)"
+	@echo "  indigo-play  Play indigo's world disc in a window (LEVEL=10), or one of its scenes (SCENE=name)"
 	@echo "  native-test  Build + run the native host unit tests (build/native-test; needs only a C compiler + cmake)"
 	@echo "  psyz-test    Run PsyZ's own test suite with patches/psyz applied (build/psyz-test)"
 	@echo "  compdb       Write compile_commands.json (all C: game, overlays, native) for clangd / editors"
@@ -151,12 +151,11 @@ native-run: native ## Run the native executable with spyro.toml
 	@test -z "$(NATIVE_CONFIG)" -o -f "$(NATIVE_CONFIG)" || { echo "native-run: no $(NATIVE_CONFIG) (cp spyro.example.toml spyro.toml, then set its disc)"; exit 2; }
 	$(NATIVE_BUILD)/spyro $(if $(NATIVE_CONFIG),--config "$(NATIVE_CONFIG)") $(NATIVE_ARGS)
 
-indigo: native ## Play an indigo release's blank scenario discs in this build (INDIGO_REF=v0.0.2, or INDIGO_DISCS=dir)
-	SPYRO=$(NATIVE_BUILD)/spyro bash tools/indigo_discs.sh $(INDIGO_DISCS)
+indigo: native ## Play all of indigo's world disc in this build (INDIGO_REF=v0.0.3, or INDIGO_DIR=checkout)
+	SPYRO=$(NATIVE_BUILD)/spyro bash tools/indigo_world.sh
 
-indigo-play: native ## Play one indigo scenario disc in a window (SCENARIO=name; INDIGO_REF / INDIGO_DISCS as for indigo)
-	@test -n "$(SCENARIO)" || { echo "indigo-play: set SCENARIO=<name> (e.g. make indigo-play SCENARIO=ground)"; exit 2; }
-	SPYRO=$(NATIVE_BUILD)/spyro SPYRO_ARGS="$(NATIVE_ARGS)" bash tools/indigo_discs.sh --play "$(SCENARIO)" $(INDIGO_DISCS)
+indigo-play: native ## Play indigo's world disc in a window (LEVEL=10), or one scene (SCENE=name); INDIGO_REF / INDIGO_DIR as for indigo
+	SPYRO=$(NATIVE_BUILD)/spyro bash tools/indigo_world.sh --play "$(or $(SCENE),$(LEVEL),10)" $(NATIVE_ARGS)
 
 native-test: ## Build + run the native host unit tests (native/tests; no wasm toolchain needed)
 	@test -f external/tomlc17/src/tomlc17.c || git submodule update --init external/tomlc17
