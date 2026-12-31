@@ -19,11 +19,13 @@ void StopAllSoundExceptMask(int mask);
 void InitLightVectorConstants(void);
 void ResetSpyroEntity(int full);
 void RestartSpyroAnimWithState(int state);
+void ChangeSpyroState(int state);
 #include "warp.c"
 #undef __ssize_t
 #undef ssize_t
 #undef __jmp_buf
 
+#include "config.h"
 #include "test.h"
 
 int g_nGamestate;
@@ -54,6 +56,10 @@ void StopAllSoundExceptMask(int mask) {
 void InitLightVectorConstants(void) {}
 void ResetSpyroEntity(int full) { (void)full; }
 void RestartSpyroAnimWithState(int state) { (void)state; }
+
+static int changed_state = -1;
+
+void ChangeSpyroState(int state) { changed_state = state; }
 
 /* The title screen's attract mode with its fly-in started, before any
    start-level handoff; the handoff's outputs hold sentinels. */
@@ -169,4 +175,81 @@ TEST(warp_only_from_gameplay) {
   CHECK_INT(g_nEnteredPortalIdx, -1);
   CHECK_INT(g_nSkipGamestateDraw, 1);
   CHECK_INT(stop_sound_calls, 1);
+}
+
+TEST(spyro_state_waits_for_gameplay) {
+  changed_state = -1;
+  g_nGamestate = GS_LEVEL_LOAD;
+  CHECK_INT(native_spyro_state(SPYRO_ST_SUPERCHARGE), 0);
+  CHECK_INT(changed_state, -1);
+  g_nGamestate = GS_GAMEPLAY;
+  CHECK_INT(native_spyro_state(SPYRO_ST_SUPERCHARGE), 1);
+  CHECK_INT(changed_state, SPYRO_ST_SUPERCHARGE);
+}
+
+/* --spyro-state's names (host config.c) are SpyroState's, without SPYRO_ST_. */
+TEST(spyro_state_names_match_the_enum) {
+  static const struct {
+    const char *name;
+    int state;
+  } states[] = {
+#define S(n) {#n, SPYRO_ST_##n}
+      S(IDLE),
+      S(WALK),
+      S(RUN),
+      S(STOP),
+      S(TURN_AROUND),
+      S(JUMP),
+      S(FALL),
+      S(HURT_TINT),
+      S(FACE_TARGET),
+      S(SIDESTEP_L1),
+      S(SIDESTEP_R1),
+      S(CHARGE),
+      S(CHARGE_BONK),
+      S(TEETER),
+      S(HURT),
+      S(GLIDE),
+      S(GLIDE_DROP),
+      S(LIFT),
+      S(FIDGET_0),
+      S(SLIDE),
+      S(CHARGE_AIR),
+      S(JOG),
+      S(KNOCKBACK),
+      S(GLIDE_SLOW),
+      S(SUPERCHARGE_AIR),
+      S(HURT_PINNED),
+      S(SCRIPTED_WALK),
+      S(HURT_LONG),
+      S(KNOCKBACK_2),
+      S(HAZARD),
+      S(DEATH),
+      S(DEATH_PINNED),
+      S(FLY),
+      S(FLY_CLIMB),
+      S(FLY_DIVE),
+      S(SCRIPTED_HOLD),
+      S(FIDGET_1),
+      S(FIDGET_2),
+      S(FIDGET_3),
+      S(FIDGET_4),
+      S(FIDGET_5),
+      S(FIDGET_6),
+      S(FIDGET_7),
+      S(FIDGET_8),
+      S(SUPERCHARGE),
+#undef S
+  };
+  char arg[64];
+  int i, frame, state;
+
+  CHECK_INT((int)(sizeof(states) / sizeof(states[0])), SPYRO_STATE_COUNT);
+  for (i = 0; i < SPYRO_STATE_COUNT; i++) {
+    snprintf(arg, sizeof(arg), "1:%s", states[i].name);
+    CHECK_INT(config_parse_spyro_state(arg, &frame, &state), 0);
+    CHECK_INT(state, states[i].state);
+  }
+  snprintf(arg, sizeof(arg), "1:%d", SPYRO_STATE_COUNT);
+  CHECK_INT(config_parse_spyro_state(arg, &frame, &state), 1);
 }

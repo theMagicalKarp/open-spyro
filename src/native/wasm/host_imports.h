@@ -38,4 +38,20 @@ HOST_IMPORT(card_path) int host_card_path(int port, char *buf, int len);
    where it loads. */
 HOST_IMPORT(overlay_image) int host_overlay_image(int slot, void *dst);
 
+/* Frame interpolation (include/native_interp.h): whether the frame loop
+   presents its own frames, which it does through host_present. */
+HOST_IMPORT(interpolating) int host_interpolating(void);
+HOST_IMPORT(present) void host_present(void);
+/* The clock VSync(-1) counts (59.94 vblanks a second), in microseconds,
+   wrapping. */
+HOST_IMPORT(vblank_clock_us) unsigned int host_vblank_clock_us(void);
+/* The time from one present to the next at video.fps, in microseconds. */
+HOST_IMPORT(present_period_us) unsigned int host_present_period_us(void);
+/* Sleeps until host_vblank_clock_us reaches US (at once if it has, or under
+   --fast). */
+HOST_IMPORT(sleep_until_us) void host_sleep_until_us(unsigned int us);
+/* Under --fast, the in-between frames drawn per game frame (a fixed number,
+   so runs repeat); 0 otherwise. */
+HOST_IMPORT(fast_intermediates) int host_fast_intermediates(void);
+
 #endif

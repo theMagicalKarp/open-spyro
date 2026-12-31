@@ -26,7 +26,10 @@ core (`native/wasm/CMakeLists.txt`) and the host-compiled platform layer
 Each patch is one upstreamable change: a description (the PR text), then a
 `git diff` against the psyz repo root. A patch may add a file (a test, say),
 but the native build only swaps in patched copies of sources it already
-compiles: a new PsyZ source also needs adding to `native/wasm/CMakeLists.txt`.
+compiles: a new PsyZ source also needs adding to `native/wasm/CMakeLists.txt`
+(the wasm-side core) or `native/CMakeLists.txt` (the SDL3 platform layer).
+Both apply the patches. A patched header gets copies of the sources next to
+it, so their `#include "..."` finds the patched one.
 
 ## Adding one
 
@@ -60,3 +63,4 @@ On a submodule bump, configure fails if a patch no longer applies:
 | Patch | Fixes | Upstream |
 | --- | --- | --- |
 | `0001-libcd-track-the-read-head.patch` | Music stops instead of looping in 12 of 48 tracks; adds `CdlGetlocP`, `CdLastCom` and the `CdRead` callback, which the SDK shim used to fake | [psyz#248](https://github.com/Xeeynamo/psyz/issues/248) |
+| `0004-video-present-rate.patch` | Presents only happen inside a blocking VSync at the console's rate; adds `Psyz_VideoPresent` and `Psyz_VideoSetPresentRate` so the host can show frames at `video.fps` | not yet filed |
